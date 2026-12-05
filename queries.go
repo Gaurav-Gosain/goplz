@@ -280,7 +280,25 @@ func (s *server) references(path string, pos lspPos, includeDecl bool) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refsOf(g, []string{k}, scopeIDs(g, obj), includeDecl, b); err != nil {
+	wanted, ids := []string{k}, scopeIDs(g, obj)
+	if isMethod(obj) {
+		// As gopls does: a method's references include those of the methods
+		// on the other side of the implements relation (calls through an
+		// interface, or of its implementations).
+		ps, _, err := s.partners(g, obj)
+		if err != nil {
+			return nil, fmt.Errorf("references are incomplete: %v", err)
+		}
+		wanted = append(wanted, ps...)
+		for _, p := range ps {
+			if pkg, _, ok := cutKey(p); ok {
+				ids = append(ids, g.closure(pkg)...)
+			}
+		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+	}
+	if err := s.refsOf(g, wanted, ids, includeDecl, b); err != nil {
 		return nil, fmt.Errorf("references are incomplete: %v", err)
 	}
 	return b.result(), nil

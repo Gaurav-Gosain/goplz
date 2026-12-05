@@ -172,7 +172,8 @@ func TestCrossPackage(t *testing.T) {
 	// References of Sq.Area: its declaration and the call in a test file.
 	locs = nil
 	_ = json.Unmarshal(c.call("textDocument/references", at(aFile, find(t, xA, "Area", 1, 0))), &locs)
-	check("references of Sq.Area", show(locs), "a/a.go:"+p(xA, "Area", 1, 0), "b/b_test.go:"+p(xBTest, "Area", 0, 0))
+	// As gopls: with the interface method it implements, and its calls.
+	check("references of Sq.Area", show(locs), "a/a.go:"+p(xA, "Area", 0, 0), "a/a.go:"+p(xA, "Area", 1, 0), "a/a.go:"+p(xA, "Area", 2, 0), "b/b_test.go:"+p(xBTest, "Area", 0, 0))
 
 	// Implementations of Shape: Sq and Circle.
 	locs = nil

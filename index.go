@@ -77,8 +77,18 @@ func objKey(enc *objectpath.Encoder, obj types.Object) string {
 
 func fullQual(p *types.Package) string { return p.Path() }
 
+// sigOf writes a method's signature without parameter and result names:
+// Write(b []byte) (int, error) implements Write(p []byte) (n int, err error).
 func sigOf(m *types.Func) string {
-	return types.TypeString(m.Type(), fullQual)
+	sig := m.Type().(*types.Signature)
+	strip := func(t *types.Tuple) *types.Tuple {
+		vs := make([]*types.Var, t.Len())
+		for i := range t.Len() {
+			vs[i] = types.NewParam(token.NoPos, nil, "", t.At(i).Type())
+		}
+		return types.NewTuple(vs...)
+	}
+	return types.TypeString(types.NewSignatureType(nil, nil, nil, strip(sig.Params()), strip(sig.Results()), sig.Variadic()), fullQual)
 }
 
 // buildIndex extracts the index of a package checked with every body.
@@ -462,7 +472,7 @@ func (h *hasher) file(path string, overlay map[string][]byte) string {
 }
 
 // indexVersion changes whenever the Index format or its meaning does.
-const indexVersion = "golsp-index-3"
+const indexVersion = "golsp-index-4b"
 
 // keys computes content keys of workspace packages: the index format, the
 // go version and build environment, the package's files, and the keys of
