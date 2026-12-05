@@ -1,0 +1,324 @@
+package golsp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/gcexportdata"
+)
+
+// A realm holds the packages imported from export data, shared by every
+// package the server checks against it. Packages are read lazily: only the
+// direct imports of checked packages are read whole; their dependencies hold
+// only the objects their export data mentions.
+type realm struct {
+	mu      sync.Mutex // held while a package is checked against the realm
+	stale   bool
+	env     []string
+	fset    *token.FileSet
+	pkgs    map[string]*types.Package // by import path
+	read    map[string]bool           // packages read whole
+	exports map[string]listed         // by import path
+	sizes   types.Sizes
+	overlay string // go command overlay of unsaved documents, or ""
+}
+
+type listed struct {
+	Export  string
+	Dir     string
+	Name    string
+	GoFiles []string
+	Error   string
+}
+
+func newRealm(env []string, overlay string) *realm {
+	return &realm{env: env, fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, read: map[string]bool{},
+		exports: map[string]listed{}, sizes: types.SizesFor("gc", goEnvOf(env, "GOARCH")), overlay: overlay}
+}
+
+func goEnvOf(env []string, k string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], k+"="); ok && v != "" {
+			return v
+		}
+	}
+	out, err := goCmd(env, "", "env", k)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (r *realm) hasRead(path string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.read[path]
+}
+
+// ensure lists the export data of paths and their dependencies.
+func (r *realm) ensure(dir string, paths []string) {
+	var missing []string
+	for _, p := range paths {
+		if _, ok := r.exports[p]; !ok && p != "unsafe" && p != "C" {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	args := []string{"list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir,Name,GoFiles,Error"}
+	if r.overlay != "" {
+		args = append(args, "-overlay", r.overlay)
+	}
+	out, _ := goCmd(r.env, dir, append(args, missing...)...)
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var p struct {
+			ImportPath string
+			listed
+			Error *struct{ Err string }
+		}
+		if dec.Decode(&p) != nil {
+			break
+		}
+		l := p.listed
+		if p.Error != nil {
+			l.Error = p.Error.Err
+		}
+		r.exports[p.ImportPath] = l
+	}
+	for _, p := range missing {
+		if _, ok := r.exports[p]; !ok {
+			r.exports[p] = listed{Error: "not found by go list"}
+		}
+	}
+}
+
+// importer imports for one package, through its import map.
+type importer struct {
+	r       *realm
+	meta    *pkgMeta
+	sources map[string]bool // packages being checked from source (cycle guard)
+}
+
+func (im *importer) Import(path string) (*types.Package, error) {
+	if path == "unsafe" {
+		return types.Unsafe, nil
+	}
+	id := path
+	if m, ok := im.meta.ImportMap[path]; ok {
+		id = m
+	}
+	if i := strings.Index(id, " ["); i >= 0 {
+		id = id[:i]
+	}
+	return im.r.load(im.meta.Dir, id, im.sources)
+}
+
+func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package, error) {
+	if r.read[path] {
+		return r.pkgs[path], nil
+	}
+	r.ensure(dir, []string{path})
+	l := r.exports[path]
+	if l.Export != "" {
+		if p, err := r.readExport(path, l.Export); err == nil {
+			return p, nil
+		}
+	}
+	if l.Dir == "" || sources[path] {
+		msg := l.Error
+		if msg == "" {
+			msg = "no export data"
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	// No export data (the package does not compile): its declarations from
+	// source, without function bodies.
+	sources[path] = true
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, f := range l.GoFiles {
+		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), nil, parser.SkipObjectResolution)
+		if af != nil {
+			stripBodies(af)
+			files = append(files, af)
+		}
+	}
+	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir}
+	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(error) {}, FakeImportC: true, Sizes: r.sizes}
+	p, _ := conf.Check(path, fset, files, nil)
+	if old := r.pkgs[path]; old != nil && old != p {
+		// Other export data mentioned it already; those objects stay.
+		return old, nil
+	}
+	r.pkgs[path] = p
+	r.read[path] = true
+	return p, nil
+}
+
+func (r *realm) readExport(path, file string) (*types.Package, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	rd, err := gcexportdata.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	p, err := gcexportdata.Read(rd, r.fset, r.pkgs, path)
+	if err != nil {
+		return nil, err
+	}
+	r.read[path] = true
+	return p, nil
+}
+
+func stripBodies(f *ast.File) {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			fd.Body = nil
+		}
+	}
+	f.Comments = nil // doc comments stay reachable from their declarations
+}
+
+// diag is one diagnostic, in byte positions (0-based line, byte column).
+type diag struct {
+	File      string
+	Line, Col int
+	EndLine   int
+	EndCol    int
+	Msg       string
+	Source    string
+}
+
+// checked is a type checked package.
+type checked struct {
+	meta   *pkgMeta
+	fset   *token.FileSet
+	files  map[string]*ast.File
+	bodies map[string]bool // files checked with function bodies
+	pkg    *types.Package
+	info   *types.Info
+	diags  map[string][]diag // by file; only files with bodies
+	text   map[string][]byte // contents of the files with bodies
+	key    string
+}
+
+// source returns the text of a file: the open document or the file on disk.
+type sourceFunc func(path string) ([]byte, bool)
+
+// check type checks meta. Files in bodies keep function bodies, the others
+// keep declarations only; diagnostics are kept for files with bodies.
+// full checks every file with bodies.
+func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
+	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
+		diags: map[string][]diag{}, text: map[string][]byte{}}
+	var files []*ast.File
+	var imports []string
+	for _, path := range meta.Files {
+		text, ok := src(path)
+		if !ok {
+			continue
+		}
+		body := full || bodies[path]
+		mode := parser.ParseComments | parser.SkipObjectResolution
+		if body {
+			mode |= parser.AllErrors
+		}
+		af, err := parser.ParseFile(c.fset, path, text, mode)
+		if af == nil {
+			continue
+		}
+		if body {
+			c.bodies[path] = true
+			c.text[path] = text
+			if el, ok := err.(scanner.ErrorList); ok {
+				for _, e := range el {
+					c.add(diagAt(path, e.Pos.Line, e.Pos.Column, text, e.Msg, "syntax"))
+				}
+			}
+		} else {
+			stripBodies(af)
+		}
+		for _, is := range af.Imports {
+			if p, err := strconv.Unquote(is.Path.Value); err == nil {
+				if m, ok := meta.ImportMap[p]; ok {
+					p = m
+				}
+				if i := strings.Index(p, " ["); i >= 0 {
+					p = p[:i]
+				}
+				imports = append(imports, p)
+			}
+		}
+		c.files[path] = af
+		files = append(files, af)
+	}
+	slices.Sort(imports)
+	r.ensure(meta.Dir, slices.Compact(imports))
+	c.info = &types.Info{
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Scopes:     map[ast.Node]*types.Scope{},
+		Implicits:  map[ast.Node]types.Object{},
+	}
+	conf := types.Config{
+		Importer:    &importer{r: r, meta: meta, sources: map[string]bool{}},
+		GoVersion:   meta.GoVersion,
+		FakeImportC: true,
+		Sizes:       r.sizes,
+		Error: func(err error) {
+			te, ok := err.(types.Error)
+			if !ok {
+				return
+			}
+			p := te.Fset.Position(te.Pos)
+			if !c.bodies[p.Filename] {
+				return
+			}
+			c.add(diagAt(p.Filename, p.Line, p.Column, c.text[p.Filename], te.Msg, "compiler"))
+		},
+	}
+	c.pkg, _ = conf.Check(meta.Path, c.fset, files, c.info)
+	return c
+}
+
+func (c *checked) add(d diag) { c.diags[d.File] = append(c.diags[d.File], d) }
+
+// diagAt makes a diagnostic at a 1-based line and byte column; it covers
+// the identifier or token that starts there.
+func diagAt(file string, line, col int, text []byte, msg, source string) diag {
+	d := diag{File: file, Line: max(line-1, 0), Col: max(col-1, 0), Msg: msg, Source: source}
+	d.EndLine, d.EndCol = d.Line, d.Col
+	if ls := lineAt(text, d.Line); ls != nil && d.Col < len(ls) {
+		e := d.Col
+		for e < len(ls) && isIdentByte(ls[e]) {
+			e++
+		}
+		if e == d.Col {
+			e++
+		}
+		d.EndCol = e
+	}
+	return d
+}
+
+func isIdentByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+}

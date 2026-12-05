@@ -1,0 +1,185 @@
+package golsp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// pkgMeta is what the server knows of one package variant from go list.
+type pkgMeta struct {
+	ID        string // import path, with " [p.test]" for a test variant
+	Path      string // import path without the variant
+	Name      string
+	Dir       string
+	Files     []string          // absolute paths of the Go files type checked together
+	ImportMap map[string]string // source import path -> package ID, when they differ
+	GoVersion string            // the module's go version, "go1.N" (empty: the toolchain's)
+	Root      string            // module or workspace root
+	Error     string
+}
+
+type listPkg struct {
+	ImportPath   string
+	Name         string
+	Dir          string
+	GoFiles      []string
+	CgoFiles     []string
+	TestGoFiles  []string
+	XTestGoFiles []string
+	ImportMap    map[string]string
+	ForTest      string
+	Module       *struct{ Path, Dir, GoVersion string }
+	Error        *struct{ Err string }
+}
+
+// goCmd runs the go command in dir and returns its stdout.
+func goCmd(env []string, dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return out.Bytes(), fmt.Errorf("go %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// listDir lists the package in dir and, with tests, its test variants.
+func listDir(env []string, dir string, tests bool, overlay string) ([]listPkg, error) {
+	args := []string{"list", "-e", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,ImportMap,ForTest,Module,Error"}
+	if tests {
+		args = append(args, "-test")
+	}
+	if overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	args = append(args, ".")
+	out, err := goCmd(env, dir, args...)
+	if err != nil && len(out) == 0 {
+		return nil, err
+	}
+	var pkgs []listPkg
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var p listPkg
+		if err := dec.Decode(&p); err != nil {
+			return nil, err
+		}
+		pkgs = append(pkgs, p)
+	}
+	return pkgs, nil
+}
+
+// variantFor picks the package variant that type checks file.
+func variantFor(pkgs []listPkg, file string) (*pkgMeta, bool) {
+	base := filepath.Base(file)
+	isTest := strings.HasSuffix(base, "_test.go")
+	for _, p := range pkgs {
+		if strings.HasSuffix(p.ImportPath, ".test") && p.Name == "main" {
+			continue // the generated test main
+		}
+		var files []string
+		switch {
+		case !isTest && p.ForTest == "":
+			files = append(append(files, p.GoFiles...), p.CgoFiles...)
+		case isTest && p.ForTest != "" && slices.Contains(p.XTestGoFiles, base) && strings.HasSuffix(p.Name, "_test"):
+			files = append(files, p.GoFiles...)
+			files = append(files, p.XTestGoFiles...)
+		case isTest && p.ForTest != "" && slices.Contains(p.TestGoFiles, base) && !strings.HasSuffix(p.Name, "_test"):
+			files = append(append(files, p.GoFiles...), p.CgoFiles...)
+			files = append(files, p.TestGoFiles...)
+		default:
+			continue
+		}
+		m := &pkgMeta{ID: p.ImportPath, Path: p.ImportPath, Name: p.Name, Dir: p.Dir, ImportMap: p.ImportMap}
+		if i := strings.Index(m.Path, " ["); i >= 0 {
+			m.Path = m.Path[:i]
+		}
+		seen := map[string]bool{}
+		for _, f := range files {
+			if !seen[f] {
+				seen[f] = true
+				m.Files = append(m.Files, filepath.Join(p.Dir, f))
+			}
+		}
+		if p.Module != nil {
+			m.Root = p.Module.Dir
+			if p.Module.GoVersion != "" {
+				m.GoVersion = "go" + p.Module.GoVersion
+			}
+		}
+		if p.Error != nil {
+			m.Error = p.Error.Err
+		}
+		return m, true
+	}
+	return nil, false
+}
+
+// pkgFor returns the package that type checks file. A file that go list
+// does not know (new and unsaved, or a generated overlay) joins the
+// package of its directory.
+func pkgFor(env []string, file, overlay string) (*pkgMeta, error) {
+	dir := filepath.Dir(file)
+	tests := strings.HasSuffix(file, "_test.go")
+	pkgs, err := listDir(env, dir, tests, overlay)
+	if err != nil {
+		return nil, err
+	}
+	if m, ok := variantFor(pkgs, file); ok {
+		return m, nil
+	}
+	// Not listed: the plain package of the directory plus the file.
+	for _, p := range pkgs {
+		if p.ForTest == "" && !strings.HasSuffix(p.ImportPath, ".test") {
+			m, _ := variantFor([]listPkg{p}, filepath.Join(p.Dir, firstOr(p.GoFiles, "x.go")))
+			if m == nil {
+				m = &pkgMeta{ID: p.ImportPath, Path: p.ImportPath, Name: p.Name, Dir: dir}
+			}
+			if !slices.Contains(m.Files, file) {
+				m.Files = append(m.Files, file)
+			}
+			return m, nil
+		}
+	}
+	return &pkgMeta{ID: "command-line-arguments", Path: "command-line-arguments", Dir: dir, Files: []string{file}}, nil
+}
+
+func firstOr(s []string, d string) string {
+	if len(s) > 0 {
+		return s[0]
+	}
+	return d
+}
+
+// writeOverlay writes a go command overlay file for the unsaved documents
+// and returns its path, or "" when there are none.
+func writeOverlay(dir string, docs map[string][]byte) (string, error) {
+	if len(docs) == 0 {
+		return "", nil
+	}
+	type ov struct{ Replace map[string]string }
+	o := ov{Replace: map[string]string{}}
+	keys := make([]string, 0, len(docs))
+	for k := range docs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for i, path := range keys {
+		f := filepath.Join(dir, fmt.Sprintf("f%d.go", i))
+		if err := os.WriteFile(f, docs[path], 0o600); err != nil {
+			return "", err
+		}
+		o.Replace[path] = f
+	}
+	b, _ := json.Marshal(o)
+	p := filepath.Join(dir, "overlay.json")
+	return p, os.WriteFile(p, b, 0o600)
+}

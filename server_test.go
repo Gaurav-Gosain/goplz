@@ -1,0 +1,236 @@
+package golsp
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// client drives a server in process.
+type client struct {
+	t     *testing.T
+	w     *writer
+	mu    sync.Mutex
+	id    int
+	resp  map[string]chan *message
+	diags map[string][]map[string]any
+	dch   chan struct{}
+}
+
+func startServer(t *testing.T, env []string) *client {
+	t.Helper()
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100)}
+	go func() {
+		_ = Serve(Config{Env: env, NoMemoryLimit: true}, sr, sw)
+		_ = sw.Close()
+	}()
+	go c.readLoop(cr)
+	t.Cleanup(func() {
+		_ = c.w.write(message{JSONRPC: "2.0", Method: "exit"})
+		_ = cw.Close()
+	})
+	return c
+}
+
+func (c *client) readLoop(cr io.Reader) {
+	{
+		r := newReader(cr)
+		for {
+			m, err := r.read()
+			if err != nil {
+				return
+			}
+			if m.Method == "textDocument/publishDiagnostics" {
+				var p struct {
+					URI         string
+					Diagnostics []map[string]any
+				}
+				_ = json.Unmarshal(m.Params, &p)
+				c.mu.Lock()
+				c.diags[uriPath(p.URI)] = p.Diagnostics
+				c.mu.Unlock()
+				c.dch <- struct{}{}
+				continue
+			}
+			c.mu.Lock()
+			ch := c.resp[string(m.ID)]
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- m
+			}
+		}
+	}
+}
+
+func (c *client) call(method string, params any) json.RawMessage {
+	c.t.Helper()
+	c.mu.Lock()
+	c.id++
+	id := raw(c.id)
+	ch := make(chan *message, 1)
+	c.resp[string(id)] = ch
+	c.mu.Unlock()
+	if err := c.w.write(message{JSONRPC: "2.0", ID: id, Method: method, Params: raw(params)}); err != nil {
+		c.t.Fatal(err)
+	}
+	select {
+	case m := <-ch:
+		if m.Error != nil {
+			c.t.Fatalf("%s: %s", method, m.Error.Message)
+		}
+		return m.Result
+	case <-time.After(2 * time.Minute):
+		c.t.Fatalf("%s: no response", method)
+	}
+	return nil
+}
+
+func (c *client) notify(method string, params any) {
+	_ = c.w.write(message{JSONRPC: "2.0", Method: method, Params: raw(params)})
+}
+
+// waitDiags waits until file has diagnostics that satisfy ok.
+func (c *client) waitDiags(file string, ok func([]map[string]any) bool) []map[string]any {
+	c.t.Helper()
+	deadline := time.After(2 * time.Minute)
+	for {
+		c.mu.Lock()
+		d, seen := c.diags[file]
+		c.mu.Unlock()
+		if seen && ok(d) {
+			return d
+		}
+		select {
+		case <-c.dch:
+		case <-deadline:
+			c.t.Fatalf("diagnostics of %s: got %v", file, d)
+		}
+	}
+}
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func testEnv(t *testing.T) []string {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	return append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOPROXY=off")
+}
+
+const bSrc = `package b
+
+import (
+	"fmt"
+
+	"example.com/m/a"
+)
+
+func F() {
+	fmt.Println(a.Hello())
+	var t a.T
+	_ = t.N
+	var x int = "s"
+}
+`
+
+func TestDiagnosticsDefinitionHover(t *testing.T) {
+	env := testEnv(t)
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": "package a\n\n// Hello says hello.\nfunc Hello() string { return \"hi\" }\n\n// T is a type.\ntype T struct {\n\t// N is a number.\n\tN int\n}\n",
+		"b/b.go": bSrc,
+		"b/c.go": "package b\n\nfunc G() int { return undefinedName }\n",
+	})
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("initialized", map[string]any{})
+	bFile := filepath.Join(dir, "b", "b.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "languageId": "go", "version": 1, "text": bSrc}})
+
+	// Live diagnostics of the open file.
+	has := func(sub string) func([]map[string]any) bool {
+		return func(ds []map[string]any) bool {
+			for _, d := range ds {
+				if strings.Contains(d["message"].(string), sub) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	c.waitDiags(bFile, has("cannot use \"s\""))
+	// The worker's diagnostics of a file that is not open.
+	cd := c.waitDiags(filepath.Join(dir, "b", "c.go"), has("undefined: undefinedName"))
+	r := cd[0]["range"].(map[string]any)["start"].(map[string]any)
+	if r["line"].(float64) != 2 || r["character"].(float64) != 22 {
+		t.Errorf("c.go diagnostic at %v, want 2:22", r)
+	}
+
+	pos := func(line, col int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}, "position": map[string]any{"line": line, "character": col}}
+	}
+	var locs []location
+	// a.Hello -> a/a.go:3:5 (0-based 3:5).
+	_ = json.Unmarshal(c.call("textDocument/definition", pos(9, 17)), &locs)
+	if len(locs) != 1 || uriPath(locs[0].URI) != filepath.Join(dir, "a", "a.go") || locs[0].Range.Start != (lspPos{3, 5}) || locs[0].Range.End != (lspPos{3, 10}) {
+		t.Errorf("definition of a.Hello: %+v", locs)
+	}
+	// fmt.Println -> GOROOT/src/fmt/print.go.
+	locs = nil
+	_ = json.Unmarshal(c.call("textDocument/definition", pos(9, 7)), &locs)
+	if len(locs) != 1 || !strings.HasSuffix(uriPath(locs[0].URI), filepath.Join("src", "fmt", "print.go")) {
+		t.Errorf("definition of fmt.Println: %+v", locs)
+	}
+	// Field N of an imported type.
+	locs = nil
+	_ = json.Unmarshal(c.call("textDocument/definition", pos(11, 7)), &locs)
+	if len(locs) != 1 || locs[0].Range.Start != (lspPos{8, 1}) {
+		t.Errorf("definition of t.N: %+v", locs)
+	}
+
+	var h struct {
+		Contents struct{ Value string }
+		Range    lspRange
+	}
+	_ = json.Unmarshal(c.call("textDocument/hover", pos(9, 17)), &h)
+	if !strings.Contains(h.Contents.Value, "func a.Hello() string") || !strings.Contains(h.Contents.Value, "Hello says hello.") {
+		t.Errorf("hover of a.Hello: %q", h.Contents.Value)
+	}
+	if h.Range.Start != (lspPos{9, 15}) || h.Range.End != (lspPos{9, 20}) {
+		t.Errorf("hover range: %+v", h.Range)
+	}
+	_ = json.Unmarshal(c.call("textDocument/hover", pos(11, 7)), &h)
+	if !strings.Contains(h.Contents.Value, "field N int") || !strings.Contains(h.Contents.Value, "N is a number.") {
+		t.Errorf("hover of t.N: %q", h.Contents.Value)
+	}
+	_ = json.Unmarshal(c.call("textDocument/hover", pos(9, 7)), &h)
+	if !strings.Contains(h.Contents.Value, "func fmt.Println(a ...any) (n int, err error)") || !strings.Contains(h.Contents.Value, "Println formats") {
+		t.Errorf("hover of fmt.Println: %q", h.Contents.Value)
+	}
+
+	// An edit that fixes the error clears it.
+	fixed := strings.Replace(bSrc, `var x int = "s"`, "var x int = 1\n\t_ = x", 1)
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "version": 2}, "contentChanges": []any{map[string]any{"text": fixed}}})
+	c.waitDiags(bFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+}
