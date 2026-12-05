@@ -280,16 +280,18 @@ func (s *server) references(path string, pos lspPos, includeDecl bool) (any, err
 	if err != nil {
 		return nil, err
 	}
-	wanted, ids := []string{k}, scopeIDs(g, obj)
+	if err := s.refsOf(g, []string{k}, scopeIDs(g, obj), includeDecl, b); err != nil {
+		return nil, fmt.Errorf("references are incomplete: %v", err)
+	}
 	if isMethod(obj) {
-		// As gopls does: a method's references include those of the methods
-		// on the other side of the implements relation (calls through an
-		// interface, or of its implementations).
+		// As gopls does: a method's references include the uses, not the
+		// declarations, of the methods on the other side of the implements
+		// relation (calls through an interface, or of its implementations).
 		ps, _, err := s.partners(g, obj)
 		if err != nil {
 			return nil, fmt.Errorf("references are incomplete: %v", err)
 		}
-		wanted = append(wanted, ps...)
+		var ids []string
 		for _, p := range ps {
 			if pkg, _, ok := cutKey(p); ok {
 				ids = append(ids, g.closure(pkg)...)
@@ -297,9 +299,9 @@ func (s *server) references(path string, pos lspPos, includeDecl bool) (any, err
 		}
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-	}
-	if err := s.refsOf(g, wanted, ids, includeDecl, b); err != nil {
-		return nil, fmt.Errorf("references are incomplete: %v", err)
+		if err := s.refsOf(g, ps, ids, false, b); err != nil {
+			return nil, fmt.Errorf("references are incomplete: %v", err)
+		}
 	}
 	return b.result(), nil
 }
@@ -410,13 +412,17 @@ func (s *server) partners(g *graph, obj types.Object) ([]string, map[string]*Ind
 	seen := map[string]bool{}
 	for _, idx := range idxs {
 		for _, tr := range idx.Types {
-			if tr.Key == self || tr.Iface == iface {
-				continue // the type itself, or one on the same side
+			if tr.Key == self || (tr.Iface && len(tr.Methods) == 0) {
+				continue // the type itself, or an empty interface
 			}
 			ok := false
-			if iface {
+			switch {
+			case iface && tr.Iface:
+				// As gopls: interfaces that extend it or that it extends.
+				ok = covers(tr.Methods, want) || coveredBy(tr.Methods, want)
+			case iface:
 				ok = covers(tr.Methods, want)
-			} else {
+			case tr.Iface:
 				ok = coveredBy(tr.Methods, want)
 			}
 			if !ok {
