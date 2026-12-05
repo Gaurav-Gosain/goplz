@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,12 +29,19 @@ func startServer(t *testing.T, env []string) *client {
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
 	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100)}
+	var done atomic.Bool
+	logf := func(f string, a ...any) {
+		if !done.Load() {
+			t.Logf(f, a...)
+		}
+	}
 	go func() {
-		_ = Serve(Config{Env: env, NoMemoryLimit: true}, sr, sw)
+		_ = Serve(Config{Env: env, NoMemoryLimit: true, Log: logf}, sr, sw)
 		_ = sw.Close()
 	}()
 	go c.readLoop(cr)
 	t.Cleanup(func() {
+		done.Store(true)
 		_ = c.w.write(message{JSONRPC: "2.0", Method: "exit"})
 		_ = cw.Close()
 	})
@@ -91,6 +99,28 @@ func (c *client) call(method string, params any) json.RawMessage {
 		c.t.Fatalf("%s: no response", method)
 	}
 	return nil
+}
+
+// callErr makes a request and returns its error message ("" for success).
+func (c *client) callErr(method string, params any) string {
+	c.t.Helper()
+	c.mu.Lock()
+	c.id++
+	id := raw(c.id)
+	ch := make(chan *message, 1)
+	c.resp[string(id)] = ch
+	c.mu.Unlock()
+	_ = c.w.write(message{JSONRPC: "2.0", ID: id, Method: method, Params: raw(params)})
+	select {
+	case m := <-ch:
+		if m.Error != nil {
+			return m.Error.Message
+		}
+		return ""
+	case <-time.After(2 * time.Minute):
+		c.t.Fatalf("%s: no response", method)
+	}
+	return ""
 }
 
 func (c *client) notify(method string, params any) {
@@ -223,6 +253,11 @@ func TestDiagnosticsDefinitionHover(t *testing.T) {
 	_ = json.Unmarshal(c.call("textDocument/hover", pos(11, 7)), &h)
 	if !strings.Contains(h.Contents.Value, "field N int") || !strings.Contains(h.Contents.Value, "N is a number.") {
 		t.Errorf("hover of t.N: %q", h.Contents.Value)
+	}
+	// A type: its declaration from source, with the comments inside it.
+	_ = json.Unmarshal(c.call("textDocument/hover", pos(10, 9)), &h)
+	if !strings.Contains(h.Contents.Value, "type T struct {") || !strings.Contains(h.Contents.Value, "// N is a number.") {
+		t.Errorf("hover of a.T: %q", h.Contents.Value)
 	}
 	_ = json.Unmarshal(c.call("textDocument/hover", pos(9, 7)), &h)
 	if !strings.Contains(h.Contents.Value, "func fmt.Println(a ...any) (n int, err error)") || !strings.Contains(h.Contents.Value, "Println formats") {

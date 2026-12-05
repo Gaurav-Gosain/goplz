@@ -277,6 +277,7 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
 		Scopes:     map[ast.Node]*types.Scope{},
 		Implicits:  map[ast.Node]types.Object{},
+		Instances:  map[*ast.Ident]types.Instance{},
 	}
 	conf := types.Config{
 		Importer:    &importer{r: r, meta: meta, sources: map[string]bool{}},

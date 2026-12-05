@@ -1,0 +1,688 @@
+package golsp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/tools/go/types/objectpath"
+)
+
+// sharedIndex is the part of Shared that serves queries across packages.
+type sharedIndex struct {
+	mu     sync.Mutex
+	store  *store
+	hasher *hasher
+	graphs map[string]*graphEntry // by root and environment
+}
+
+type graphEntry struct {
+	g     *graph
+	stale bool
+}
+
+func (s *server) index() *sharedIndex { return s.cfg.Shared.idx }
+
+// graphFor returns the workspace graph of the root of path.
+func (s *server) graphFor(path string) (*graph, error) {
+	root := s.roots[path]
+	if root == "" {
+		meta, err := s.metaFor(path)
+		dir := ""
+		if err == nil {
+			dir = meta.Dir
+		} else {
+			dir = dirOf(path)
+		}
+		root = workspaceRoot(s.cfg.Env, dir)
+		s.roots[path] = root
+	}
+	si := s.index()
+	k := root + "\x00" + envKey(s.cfg.Env)
+	si.mu.Lock()
+	e := si.graphs[k]
+	si.mu.Unlock()
+	if e != nil && !e.stale {
+		return e.g, nil
+	}
+	g, err := loadGraph(s.cfg.Env, root, s.getRealm().overlay)
+	if err != nil {
+		return nil, err
+	}
+	si.mu.Lock()
+	si.graphs[k] = &graphEntry{g: g}
+	si.mu.Unlock()
+	return g, nil
+}
+
+func (s *server) staleGraphs() {
+	si := s.index()
+	si.mu.Lock()
+	for _, e := range si.graphs {
+		e.stale = true
+	}
+	si.mu.Unlock()
+}
+
+func (s *server) dirtyDocs() map[string][]byte {
+	dirty := map[string][]byte{}
+	for path, d := range s.docs {
+		if b, err := os.ReadFile(path); err != nil || string(b) != string(d.text) {
+			dirty[path] = d.text
+		}
+	}
+	return dirty
+}
+
+// indexes returns the indexes of packages, from the store or computed by
+// index workers.
+//
+// With full, every package is checked with its bodies; without it, packages
+// outside the workspace are checked without bodies (types, symbols and
+// declarations only), which is what implementations need.
+func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, error) {
+	si := s.index()
+	dirty := s.dirtyDocs()
+	ks := &keys{g: g, h: si.hasher, env: envKey(s.cfg.Env), overlay: dirty, memo: map[string]string{}}
+	out := map[string]*Index{}
+	var missing []*pkgMeta
+	declOnly := map[string]bool{}
+	keyOf := map[string]string{}
+	for _, id := range ids {
+		w := g.pkgs[id]
+		if w == nil {
+			continue
+		}
+		k := ks.of(id)
+		if !w.main {
+			if full {
+				k += "-full"
+			} else {
+				k += "-decl"
+			}
+		}
+		keyOf[id] = k
+		if idx, ok := si.store.get(k); ok {
+			out[id] = idx
+			continue
+		}
+		missing = append(missing, w.meta)
+		if !w.main && !full {
+			declOnly[id] = true
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	start := time.Now()
+	overlays := map[string]string{}
+	for p, b := range dirty {
+		overlays[p] = string(b)
+	}
+	run := s.cfg.Indexer
+	if run == nil {
+		run = InProcessIndexer
+	}
+	// Up to two workers, each with its own share of the packages.
+	parts := [][]*pkgMeta{missing}
+	if len(missing) > 8 {
+		h := len(missing) / 2
+		parts = [][]*pkgMeta{missing[:h], missing[h:]}
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	for _, part := range parts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := run(IndexRequest{Env: s.cfg.Env, Overlays: overlays, Pkgs: part, DeclOnly: declOnly})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			for _, idx := range res {
+				out[idx.Package] = idx
+				if k := keyOf[idx.Package]; k != "" {
+					_ = si.store.put(k, idx)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	s.cfg.Log("indexed %d packages in %v", len(missing), time.Since(start))
+	return out, firstErr
+}
+
+// InProcessIndexer runs RunIndex in this process (tests).
+func InProcessIndexer(req IndexRequest) ([]*Index, error) {
+	pr, pw := newPipe()
+	go func() { pw.CloseWithError(RunIndex(req, pw)) }()
+	return decodeIndexes(pr)
+}
+
+// locs converts index references to locations.
+type locBuilder struct {
+	s     *server
+	texts map[string][]byte
+	seen  map[string]bool
+	out   []location
+}
+
+func (b *locBuilder) add(file string, line, col, n int) {
+	k := fmt.Sprintf("%s:%d:%d", file, line, col)
+	if b.seen[k] {
+		return
+	}
+	b.seen[k] = true
+	text, ok := b.texts[file]
+	if !ok {
+		text, _ = b.s.source(file)
+		b.texts[file] = text
+	}
+	b.out = append(b.out, location{URI: pathURI(file), Range: rangeOf(text, line, col, line, col+n)})
+}
+
+func (b *locBuilder) result() []location {
+	sort.Slice(b.out, func(i, j int) bool {
+		x, y := b.out[i], b.out[j]
+		if x.URI != y.URI {
+			return x.URI < y.URI
+		}
+		if x.Range.Start.Line != y.Range.Start.Line {
+			return x.Range.Start.Line < y.Range.Start.Line
+		}
+		return x.Range.Start.Character < y.Range.Start.Character
+	})
+	return b.out
+}
+
+func newLocs(s *server) *locBuilder {
+	return &locBuilder{s: s, texts: map[string][]byte{}, seen: map[string]bool{}, out: []location{}}
+}
+
+// localRefs adds the references to a local object (or a package name) in
+// the checked files of c.
+func localRefs(c *checked, obj types.Object, includeDecl bool, b *locBuilder) {
+	visit := func(m map[*ast.Ident]types.Object, decl bool) {
+		for id, o := range m {
+			if o == obj && (includeDecl || !decl) {
+				p := c.fset.Position(id.Pos())
+				b.add(p.Filename, p.Line-1, p.Column-1, len(id.Name))
+			}
+		}
+	}
+	visit(c.info.Defs, true)
+	visit(c.info.Uses, false)
+}
+
+// scopeIDs returns the packages that may refer to obj.
+func scopeIDs(g *graph, obj types.Object) []string {
+	path := obj.Pkg().Path()
+	if obj.Exported() {
+		return g.closure(path)
+	}
+	return slices.Clone(g.byPath[path])
+}
+
+// mainOnly keeps the workspace packages of ids.
+func mainOnly(g *graph, ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if w := g.pkgs[id]; w != nil && w.main {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *server) refsOf(g *graph, keysWanted []string, ids []string, includeDecl bool, b *locBuilder) error {
+	idxs, err := s.indexes(g, ids, true)
+	for _, idx := range idxs {
+		for _, k := range keysWanted {
+			for _, r := range idx.Refs[k] {
+				if r.D && !includeDecl {
+					continue
+				}
+				b.add(idx.Files[r.F], r.L, r.C, r.N)
+			}
+		}
+	}
+	return err
+}
+
+func (s *server) references(path string, pos lspPos, includeDecl bool) (any, error) {
+	c, _, obj, err := s.objectAt(path, pos)
+	if err != nil || obj == nil {
+		return nil, err
+	}
+	b := newLocs(s)
+	var enc objectpath.Encoder
+	k := objKey(&enc, obj)
+	if k == "" {
+		localRefs(c, obj, includeDecl, b)
+		return b.result(), nil
+	}
+	g, err := s.graphFor(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.refsOf(g, []string{k}, scopeIDs(g, obj), includeDecl, b); err != nil {
+		return nil, fmt.Errorf("references are incomplete: %v", err)
+	}
+	return b.result(), nil
+}
+
+// ----- implementations -----
+
+type methodReq map[string]string // name -> signature
+
+func methodsOf(t types.Type) (methodReq, bool) {
+	named, ok := t.(*types.Named)
+	if !ok {
+		return nil, false
+	}
+	m := methodReq{}
+	if it, ok := named.Underlying().(*types.Interface); ok {
+		for i := range it.NumMethods() {
+			f := it.Method(i)
+			m[f.Name()] = sigOf(f)
+		}
+		return m, true
+	}
+	ms := types.NewMethodSet(types.NewPointer(named))
+	for i := range ms.Len() {
+		f := ms.At(i).Obj().(*types.Func)
+		m[f.Name()] = sigOf(f)
+	}
+	return m, false
+}
+
+func covers(have []methodRec, want methodReq) bool {
+	if len(want) == 0 {
+		return false
+	}
+	n := 0
+	for _, h := range have {
+		if sig, ok := want[h.Name]; ok && sig == h.Sig {
+			n++
+		}
+	}
+	return n == len(want)
+}
+
+func coveredBy(want []methodRec, have methodReq) bool {
+	if len(want) == 0 {
+		return false
+	}
+	for _, w := range want {
+		if sig, ok := have[w.Name]; !ok || sig != w.Sig {
+			return false
+		}
+	}
+	return true
+}
+
+// declOf returns the declaration reference of key in idx.
+func declOf(idx *Index, key string) (ref, bool) {
+	for _, r := range idx.Refs[key] {
+		if r.D {
+			return r, true
+		}
+	}
+	return ref{}, false
+}
+
+// partners finds the types (and methods) on the other side of the
+// implements relation from obj: implementations of an interface, or the
+// interfaces of a concrete type. It returns the object keys of the
+// matching types, or of their methods named like obj when obj is a method.
+func (s *server) partners(g *graph, obj types.Object) ([]string, map[string]*Index, error) {
+	var t types.Type
+	method := ""
+	switch o := obj.(type) {
+	case *types.TypeName:
+		t = types.Unalias(o.Type())
+	case *types.Func:
+		sig := o.Type().(*types.Signature)
+		if sig.Recv() == nil {
+			return nil, nil, nil
+		}
+		t = types.Unalias(sig.Recv().Type())
+		if p, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(p.Elem())
+		}
+		if _, ok := t.(*types.Interface); ok {
+			// A method of an unnamed interface: find its named type.
+			return nil, nil, nil
+		}
+		method = o.Name()
+	default:
+		return nil, nil, nil
+	}
+	want, iface := methodsOf(t)
+	if want == nil {
+		return nil, nil, nil
+	}
+	var enc objectpath.Encoder
+	self := ""
+	if named, ok := t.(*types.Named); ok {
+		self = objKey(&enc, named.Obj())
+	}
+	ids := make([]string, 0, len(g.pkgs))
+	for id := range g.pkgs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	idxs, err := s.indexes(g, ids, false)
+	var out []string
+	seen := map[string]bool{}
+	for _, idx := range idxs {
+		for _, tr := range idx.Types {
+			if tr.Key == self || tr.Iface == iface {
+				continue // the type itself, or one on the same side
+			}
+			ok := false
+			if iface {
+				ok = covers(tr.Methods, want)
+			} else {
+				ok = coveredBy(tr.Methods, want)
+			}
+			if !ok {
+				continue
+			}
+			k := tr.Key
+			if method != "" {
+				k = ""
+				for _, m := range tr.Methods {
+					if m.Name == method {
+						k = m.Key
+					}
+				}
+			}
+			if k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	return out, idxs, err
+}
+
+func (s *server) implementation(path string, pos lspPos) (any, error) {
+	_, _, obj, err := s.objectAt(path, pos)
+	if err != nil || obj == nil {
+		return nil, err
+	}
+	g, err := s.graphFor(path)
+	if err != nil {
+		return nil, err
+	}
+	ks, idxs, err := s.partners(g, obj)
+	b := newLocs(s)
+	for _, idx := range idxs {
+		for _, k := range ks {
+			if r, ok := declOf(idx, k); ok {
+				b.add(idx.Files[r.F], r.L, r.C, r.N)
+			}
+		}
+	}
+	if err != nil {
+		return b.result(), fmt.Errorf("implementations are incomplete: %v", err)
+	}
+	return b.result(), nil
+}
+
+// ----- rename -----
+
+type textEdit struct {
+	Range   lspRange `json:"range"`
+	NewText string   `json:"newText"`
+}
+
+func (s *server) rename(path string, pos lspPos, newName string) (any, error) {
+	if !token.IsIdentifier(newName) {
+		return nil, fmt.Errorf("%q is not a valid identifier", newName)
+	}
+	c, _, obj, err := s.objectAt(path, pos)
+	if err != nil {
+		return nil, err
+	}
+	if obj == nil {
+		return nil, fmt.Errorf("no identifier at this position")
+	}
+	if obj.Pkg() == nil {
+		return nil, fmt.Errorf("cannot rename the predeclared %s", obj.Name())
+	}
+	if _, ok := obj.(*types.PkgName); ok {
+		return nil, fmt.Errorf("renaming an import is not supported yet")
+	}
+	if obj.Name() == newName {
+		return map[string]any{"changes": map[string][]textEdit{}}, nil
+	}
+	if err := renameConflict(c, obj, newName); err != nil {
+		return nil, err
+	}
+	b := newLocs(s)
+	var enc objectpath.Encoder
+	k := objKey(&enc, obj)
+	if k == "" {
+		localRefs(c, obj, true, b)
+	} else {
+		g, err := s.graphFor(path)
+		if err != nil {
+			return nil, err
+		}
+		inWS := false
+		for _, id := range g.byPath[obj.Pkg().Path()] {
+			if w := g.pkgs[id]; w != nil && w.main {
+				inWS = true
+			}
+		}
+		if !inWS {
+			return nil, fmt.Errorf("cannot rename %s: package %s is not in the workspace", obj.Name(), obj.Pkg().Path())
+		}
+		wanted := []string{k}
+		ids := mainOnly(g, scopeIDs(g, obj))
+		if fn, ok := obj.(*types.Func); ok && fn.Type().(*types.Signature).Recv() != nil {
+			// Methods that implement or are implemented by this one are renamed with it.
+			ps, _, err := s.partners(g, obj)
+			if err != nil {
+				return nil, fmt.Errorf("rename needs every implementation: %v", err)
+			}
+			wanted = append(wanted, ps...)
+			for _, p := range ps {
+				if pkg, _, ok := cutKey(p); ok {
+					ids = append(ids, mainOnly(g, g.closure(pkg))...)
+				}
+			}
+			slices.Sort(ids)
+			ids = slices.Compact(ids)
+		}
+		if err := s.refsOf(g, wanted, ids, true, b); err != nil {
+			return nil, fmt.Errorf("rename needs every reference: %v", err)
+		}
+	}
+	s.docWords(c, obj, b)
+	changes := map[string][]textEdit{}
+	for _, l := range b.result() {
+		changes[l.URI] = append(changes[l.URI], textEdit{Range: l.Range, NewText: newName})
+	}
+	return map[string]any{"changes": changes}, nil
+}
+
+// docWords adds the whole-word occurrences of obj's name in the doc
+// comment of its declaration, which gopls renames too.
+func (s *server) docWords(c *checked, obj types.Object, b *locBuilder) {
+	var doc *ast.CommentGroup
+	switch n := s.declNode(c, obj).(type) {
+	case *ast.FuncDecl:
+		doc = n.Doc
+	case *ast.TypeSpec:
+		doc = n.Doc
+	case *ast.ValueSpec:
+		doc = n.Doc
+	case *ast.Field:
+		doc = n.Doc
+	}
+	if doc == nil && obj.Pkg() != nil {
+		// A lone spec's doc comment belongs to its GenDecl.
+		if p, ok := s.position(c, obj); ok {
+			if af, fset := s.declFile(c, obj, p); af != nil {
+				for _, d := range af.Decls {
+					if gd, ok := d.(*ast.GenDecl); ok && len(gd.Specs) == 1 && gd.Doc != nil {
+						q := fset.Position(gd.Specs[0].Pos())
+						if q.Line == p.Line {
+							doc = gd.Doc
+						}
+					}
+				}
+			}
+		}
+	}
+	if doc == nil {
+		return
+	}
+	p, _ := s.position(c, obj)
+	_, fset := s.declFile(c, obj, p)
+	name := obj.Name()
+	for _, cm := range doc.List {
+		text := cm.Text
+		for i := 0; ; {
+			j := strings.Index(text[i:], name)
+			if j < 0 {
+				break
+			}
+			at := i + j
+			end := at + len(name)
+			if (at == 0 || !isIdentByte(text[at-1])) && (end == len(text) || !isIdentByte(text[end])) {
+				q := fset.Position(cm.Pos())
+				b.add(q.Filename, q.Line-1, q.Column-1+at, len(name))
+			}
+			i = end
+		}
+	}
+}
+
+func cutKey(k string) (pkg, path string, ok bool) {
+	for i := range len(k) {
+		if k[i] == ' ' {
+			return k[:i], k[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+// renameConflict reports a declaration that the new name would collide
+// with or be shadowed by in obj's own scope.
+func renameConflict(c *checked, obj types.Object, newName string) error {
+	if v, ok := obj.(*types.Var); ok && v.IsField() || isMethod(obj) {
+		recv := recvOf(c, obj)
+		if recv != nil {
+			if o, _, _ := types.LookupFieldOrMethod(recv, true, obj.Pkg(), newName); o != nil {
+				return fmt.Errorf("renaming %s to %s conflicts with %s", obj.Name(), newName, types.ObjectString(o, nil))
+			}
+		}
+		return nil
+	}
+	if sc := obj.Parent(); sc != nil {
+		if o := sc.Lookup(newName); o != nil {
+			return fmt.Errorf("renaming %s to %s conflicts with %s", obj.Name(), newName, types.ObjectString(o, nil))
+		}
+		if sc == obj.Pkg().Scope() {
+			for _, f := range c.files {
+				if fs := c.info.Scopes[f]; fs != nil && fs.Lookup(newName) != nil {
+					return fmt.Errorf("renaming %s to %s conflicts with an import of that name", obj.Name(), newName)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func isMethod(obj types.Object) bool {
+	fn, ok := obj.(*types.Func)
+	return ok && fn.Type().(*types.Signature).Recv() != nil
+}
+
+// recvOf returns the type that has obj as a field or method.
+func recvOf(c *checked, obj types.Object) types.Type {
+	if fn, ok := obj.(*types.Func); ok {
+		return fn.Type().(*types.Signature).Recv().Type()
+	}
+	for _, sel := range c.info.Selections {
+		if sel.Obj() == obj {
+			return sel.Recv()
+		}
+	}
+	// A field declaration: find its struct among the package's types.
+	for _, name := range obj.Pkg().Scope().Names() {
+		if tn, ok := obj.Pkg().Scope().Lookup(name).(*types.TypeName); ok {
+			if st, ok := tn.Type().Underlying().(*types.Struct); ok {
+				for i := range st.NumFields() {
+					if st.Field(i) == obj {
+						return tn.Type()
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func dirOf(path string) string { return filepath.Dir(path) }
+
+func newPipe() (*io.PipeReader, *io.PipeWriter) { return io.Pipe() }
+
+func decodeIndexes(r io.Reader) ([]*Index, error) {
+	var out []*Index
+	dec := json.NewDecoder(r)
+	for {
+		idx := new(Index)
+		if err := dec.Decode(idx); err != nil {
+			if err == io.EOF {
+				return out, nil
+			}
+			return out, err
+		}
+		out = append(out, idx)
+	}
+}
+
+// ExecIndexer returns an Indexer that runs argv as a child process speaking
+// ServeIndex.
+func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
+	return func(req IndexRequest) ([]*Index, error) {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		in, _ := json.Marshal(req)
+		cmd.Stdin = bytes.NewReader(in)
+		var errb bytes.Buffer
+		cmd.Stderr = &errb
+		cmd.Env = slices.Clone(req.Env)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		idxs, derr := decodeIndexes(out)
+		if err := cmd.Wait(); err != nil {
+			return idxs, fmt.Errorf("index worker: %v: %s", err, errb.String())
+		}
+		return idxs, derr
+	}
+}

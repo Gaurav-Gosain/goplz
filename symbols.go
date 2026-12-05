@@ -1,0 +1,603 @@
+package golsp
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"sort"
+	"strings"
+	"unicode"
+
+	"golang.org/x/tools/go/ast/astutil"
+)
+
+// LSP symbol kinds.
+const (
+	skFile        = 1
+	skModule      = 2
+	skPackage     = 4
+	skClass       = 5
+	skMethod      = 6
+	skField       = 8
+	skConstructor = 9
+	skInterface   = 11
+	skFunction    = 12
+	skVariable    = 13
+	skConstant    = 14
+	skStruct      = 23
+	skTypeParam   = 26
+)
+
+type docSymbol struct {
+	Name           string      `json:"name"`
+	Detail         string      `json:"detail,omitempty"`
+	Kind           int         `json:"kind"`
+	Range          lspRange    `json:"range"`
+	SelectionRange lspRange    `json:"selectionRange"`
+	Children       []docSymbol `json:"children,omitempty"`
+}
+
+// documentSymbols lists the declarations of a file from its syntax alone.
+func (s *server) documentSymbols(path string) (any, error) {
+	text, ok := s.source(path)
+	if !ok {
+		return nil, nil
+	}
+	fset := token.NewFileSet()
+	af, _ := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
+	if af == nil {
+		return []docSymbol{}, nil
+	}
+	rng := func(a, b token.Pos) lspRange {
+		p, q := fset.Position(a), fset.Position(b)
+		return rangeOf(text, p.Line-1, p.Column-1, q.Line-1, q.Column-1)
+	}
+	out := []docSymbol{}
+	for _, d := range af.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			sym := docSymbol{Name: d.Name.Name, Kind: skFunction, Range: rng(d.Pos(), d.End()), SelectionRange: rng(d.Name.Pos(), d.Name.End())}
+			sym.Detail = exprString(fset, text, d.Type)
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				sym.Kind = skMethod
+				sym.Name = "(" + recvString(d.Recv.List[0].Type) + ")." + d.Name.Name
+			}
+			out = append(out, sym)
+		case *ast.GenDecl:
+			for _, sp := range d.Specs {
+				switch sp := sp.(type) {
+				case *ast.TypeSpec:
+					sym := docSymbol{Name: sp.Name.Name, Kind: skClass, Range: rng(sp.Pos(), sp.End()), SelectionRange: rng(sp.Name.Pos(), sp.Name.End())}
+					switch t := sp.Type.(type) {
+					case *ast.StructType:
+						sym.Kind, sym.Detail = skStruct, "struct{...}"
+						for _, f := range t.Fields.List {
+							for _, n := range fieldNames(f) {
+								sym.Children = append(sym.Children, docSymbol{Name: n.Name, Kind: skField, Detail: exprString(fset, text, f.Type), Range: rng(f.Pos(), f.End()), SelectionRange: rng(n.Pos(), n.End())})
+							}
+						}
+					case *ast.InterfaceType:
+						sym.Kind, sym.Detail = skInterface, "interface{...}"
+						for _, f := range t.Methods.List {
+							for _, n := range f.Names {
+								sym.Children = append(sym.Children, docSymbol{Name: n.Name, Kind: skMethod, Detail: exprString(fset, text, f.Type), Range: rng(f.Pos(), f.End()), SelectionRange: rng(n.Pos(), n.End())})
+							}
+						}
+					default:
+						sym.Detail = exprString(fset, text, sp.Type)
+					}
+					out = append(out, sym)
+				case *ast.ValueSpec:
+					kind := skVariable
+					if d.Tok == token.CONST {
+						kind = skConstant
+					}
+					for _, n := range sp.Names {
+						if n.Name == "_" {
+							continue
+						}
+						sym := docSymbol{Name: n.Name, Kind: kind, Range: rng(sp.Pos(), sp.End()), SelectionRange: rng(n.Pos(), n.End())}
+						if sp.Type != nil {
+							sym.Detail = exprString(fset, text, sp.Type)
+						}
+						out = append(out, sym)
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func fieldNames(f *ast.Field) []*ast.Ident {
+	if len(f.Names) > 0 {
+		return f.Names
+	}
+	// An embedded field is named by its type.
+	t := f.Type
+	if st, ok := t.(*ast.StarExpr); ok {
+		t = st.X
+	}
+	if ix, ok := t.(*ast.IndexExpr); ok {
+		t = ix.X
+	}
+	switch t := t.(type) {
+	case *ast.Ident:
+		return []*ast.Ident{t}
+	case *ast.SelectorExpr:
+		return []*ast.Ident{t.Sel}
+	}
+	return nil
+}
+
+func recvString(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.StarExpr:
+		return "*" + recvString(e.X)
+	case *ast.IndexExpr:
+		return recvString(e.X)
+	case *ast.IndexListExpr:
+		return recvString(e.X)
+	case *ast.Ident:
+		return e.Name
+	}
+	return "?"
+}
+
+func exprString(fset *token.FileSet, text []byte, e ast.Node) string {
+	if e == nil {
+		return ""
+	}
+	a, b := fset.Position(e.Pos()).Offset, fset.Position(e.End()).Offset
+	if a < 0 || b > len(text) || a > b {
+		return ""
+	}
+	return strings.Join(strings.Fields(string(text[a:b])), " ")
+}
+
+// ----- workspace symbols -----
+
+type symRec struct {
+	Name, Container string
+	Kind            int
+	F, L, C         int
+}
+
+type symInfo struct {
+	Name          string   `json:"name"`
+	Kind          int      `json:"kind"`
+	Location      location `json:"location"`
+	ContainerName string   `json:"containerName,omitempty"`
+}
+
+// symbolsOf lists the package-level declarations, methods and fields of a
+// checked package for its index.
+func symbolsOf(c *checked, fileIdx func(string) int) []symRec {
+	var out []symRec
+	if c.pkg == nil {
+		return nil
+	}
+	add := func(name, container string, kind int, pos token.Pos) {
+		p := c.fset.Position(pos)
+		out = append(out, symRec{Name: name, Container: container, Kind: kind, F: fileIdx(p.Filename), L: p.Line - 1, C: p.Column - 1})
+	}
+	scope := c.pkg.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		switch o := obj.(type) {
+		case *types.Func:
+			add(name, c.pkg.Path(), skFunction, o.Pos())
+		case *types.Var:
+			add(name, c.pkg.Path(), skVariable, o.Pos())
+		case *types.Const:
+			add(name, c.pkg.Path(), skConstant, o.Pos())
+		case *types.TypeName:
+			kind := skClass
+			switch u := o.Type().Underlying().(type) {
+			case *types.Struct:
+				kind = skStruct
+				for i := range u.NumFields() {
+					f := u.Field(i)
+					if f.Pkg() == c.pkg {
+						add(f.Name(), c.pkg.Path()+"."+name, skField, f.Pos())
+					}
+				}
+			case *types.Interface:
+				kind = skInterface
+				for i := range u.NumExplicitMethods() {
+					m := u.ExplicitMethod(i)
+					add(m.Name(), c.pkg.Path()+"."+name, skMethod, m.Pos())
+				}
+			}
+			add(name, c.pkg.Path(), kind, o.Pos())
+			if n, ok := o.Type().(*types.Named); ok {
+				for i := range n.NumMethods() {
+					m := n.Method(i)
+					add(m.Name(), c.pkg.Path()+"."+name, skMethod, m.Pos())
+				}
+			}
+		}
+	}
+	return out
+}
+
+// fuzzyScore scores name against query: 0 means no match. Every rune of
+// the query must appear in order (case-insensitive); a prefix, a case
+// match and adjacent runes score higher.
+func fuzzyScore(query, name string) int {
+	if query == "" {
+		return 1
+	}
+	q, n := []rune(query), []rune(name)
+	score, qi, run := 0, 0, 0
+	for i := 0; i < len(n) && qi < len(q); i++ {
+		if unicode.ToLower(n[i]) == unicode.ToLower(q[qi]) {
+			s := 1 + run
+			if n[i] == q[qi] {
+				s++
+			}
+			if i == 0 || !unicode.IsLetter(n[i-1]) || unicode.IsUpper(n[i]) && !unicode.IsUpper(n[i-1]) {
+				s += 2 // the start of a word
+			}
+			score += s
+			qi++
+			run++
+		} else {
+			run = 0
+		}
+	}
+	if qi < len(q) {
+		return 0
+	}
+	if strings.EqualFold(query, name) {
+		score += 100
+	} else if strings.HasPrefix(strings.ToLower(name), strings.ToLower(query)) {
+		score += 20
+	}
+	return score
+}
+
+func (s *server) workspaceSymbols(query string) (any, error) {
+	var g *graph
+	for path := range s.docs {
+		var err error
+		if g, err = s.graphFor(path); err == nil {
+			break
+		}
+	}
+	if g == nil {
+		return []symInfo{}, nil
+	}
+	idxs, err := s.indexes(g, g.mainIDs(), true)
+	type hit struct {
+		score int
+		sym   symInfo
+	}
+	var hits []hit
+	seen := map[string]bool{}
+	texts := map[string][]byte{}
+	for _, idx := range idxs {
+		for _, r := range idx.Syms {
+			sc := fuzzyScore(query, r.Name)
+			if sc == 0 {
+				// Also match the qualified name, as gopls does with
+				// "pkg.Name" queries.
+				if sc = fuzzyScore(query, lastSeg(r.Container)+"."+r.Name); sc == 0 {
+					continue
+				}
+			}
+			file := idx.Files[r.F]
+			k := file + ":" + itoa2(r.L) + ":" + itoa2(r.C)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			text, ok := texts[file]
+			if !ok {
+				text, _ = s.source(file)
+				texts[file] = text
+			}
+			hits = append(hits, hit{sc, symInfo{Name: r.Name, Kind: r.Kind, ContainerName: r.Container,
+				Location: location{URI: pathURI(file), Range: rangeOf(text, r.L, r.C, r.L, r.C+len(r.Name))}}})
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].sym.Name < hits[j].sym.Name
+	})
+	out := []symInfo{}
+	for i := 0; i < len(hits) && i < 100; i++ {
+		out = append(out, hits[i].sym)
+	}
+	return out, err
+}
+
+func lastSeg(p string) string {
+	if i := strings.LastIndexAny(p, "/"); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+func itoa2(i int) string {
+	var b [20]byte
+	n := len(b)
+	if i == 0 {
+		return "0"
+	}
+	for i > 0 {
+		n--
+		b[n] = byte('0' + i%10)
+		i /= 10
+	}
+	return string(b[n:])
+}
+
+// ----- completion -----
+
+type compItem struct {
+	Label    string `json:"label"`
+	Kind     int    `json:"kind"`
+	Detail   string `json:"detail,omitempty"`
+	SortText string `json:"sortText,omitempty"`
+	TextEdit *struct {
+		Range   lspRange `json:"range"`
+		NewText string   `json:"newText"`
+	} `json:"textEdit,omitempty"`
+}
+
+// LSP completion item kinds.
+const (
+	ckMethod    = 2
+	ckFunction  = 3
+	ckField     = 5
+	ckVariable  = 6
+	ckInterface = 8
+	ckModule    = 9
+	ckConstant  = 21
+	ckStruct    = 22
+	ckClass     = 7
+	ckKeyword   = 14
+)
+
+func itemKind(obj types.Object) int {
+	switch o := obj.(type) {
+	case *types.Func:
+		if o.Type().(*types.Signature).Recv() != nil {
+			return ckMethod
+		}
+		return ckFunction
+	case *types.Var:
+		if o.IsField() {
+			return ckField
+		}
+		return ckVariable
+	case *types.Const:
+		return ckConstant
+	case *types.PkgName:
+		return ckModule
+	case *types.TypeName:
+		switch o.Type().Underlying().(type) {
+		case *types.Interface:
+			return ckInterface
+		case *types.Struct:
+			return ckStruct
+		}
+		return ckClass
+	case *types.Builtin:
+		return ckFunction
+	}
+	return ckVariable
+}
+
+func (s *server) completion(path string, pos lspPos) (any, error) {
+	c, err := s.checkedFor(path)
+	if err != nil {
+		return nil, err
+	}
+	af, text := c.files[path], c.text[path]
+	if af == nil || text == nil {
+		return nil, nil
+	}
+	off := offsetOf(text, pos.Line, byteCol(lineAt(text, pos.Line), pos.Character))
+	tf := c.fset.File(af.Pos())
+	p := tf.Pos(off)
+	// The identifier being typed: the run of identifier bytes before the cursor.
+	start := off
+	for start > 0 && isIdentByte(text[start-1]) && text[start-1] < 0x80 {
+		start--
+	}
+	prefix := string(text[start:off])
+	line := pos.Line
+	repl := rangeOf(text, line, start-offsetOf(text, line, 0), line, off-offsetOf(text, line, 0))
+	qual := func(q *types.Package) string {
+		if q == c.pkg {
+			return ""
+		}
+		return q.Name()
+	}
+	var cands []types.Object
+	pathNodes, _ := astutil.PathEnclosingInterval(af, tf.Pos(start), tf.Pos(start))
+	var sel *ast.SelectorExpr
+	for _, n := range pathNodes {
+		if se, ok := n.(*ast.SelectorExpr); ok && se.Sel.Pos() <= tf.Pos(start) && tf.Pos(start) <= se.Sel.End() {
+			sel = se
+			break
+		}
+	}
+	if sel == nil && start > 0 && text[start-1] == '.' {
+		// "x." with nothing after it parses as a selector with a missing name.
+		for _, n := range pathNodes {
+			if se, ok := n.(*ast.SelectorExpr); ok {
+				sel = se
+				break
+			}
+		}
+	}
+	if sel != nil {
+		cands = members(c, sel.X, p)
+	} else {
+		cands = inScope(c, pathNodes, p)
+	}
+	type scored struct {
+		obj   types.Object
+		score int
+	}
+	var sc []scored
+	seen := map[string]bool{}
+	for _, o := range cands {
+		if o == nil || seen[o.Name()] || o.Name() == "_" {
+			continue
+		}
+		if sel != nil && !o.Exported() && o.Pkg() != c.pkg {
+			continue
+		}
+		f := fuzzyScore(prefix, o.Name())
+		if f == 0 {
+			continue
+		}
+		seen[o.Name()] = true
+		sc = append(sc, scored{o, f})
+	}
+	sort.SliceStable(sc, func(i, j int) bool {
+		if sc[i].score != sc[j].score {
+			return sc[i].score > sc[j].score
+		}
+		return sc[i].obj.Name() < sc[j].obj.Name()
+	})
+	items := []compItem{}
+	for i, x := range sc {
+		if i >= 100 {
+			break
+		}
+		it := compItem{Label: x.obj.Name(), Kind: itemKind(x.obj), SortText: itoa5(i)}
+		if _, ok := x.obj.(*types.PkgName); !ok {
+			it.Detail = types.TypeString(x.obj.Type(), qual)
+		}
+		it.TextEdit = &struct {
+			Range   lspRange `json:"range"`
+			NewText string   `json:"newText"`
+		}{repl, x.obj.Name()}
+		items = append(items, it)
+	}
+	return map[string]any{"isIncomplete": len(sc) > 100, "items": items}, nil
+}
+
+func itoa5(i int) string {
+	s := itoa2(i)
+	return strings.Repeat("0", max(0, 5-len(s))) + s
+}
+
+// members lists the fields and methods of the value x denotes, or the
+// exported members of the package it names.
+func members(c *checked, x ast.Expr, p token.Pos) []types.Object {
+	if id, ok := x.(*ast.Ident); ok {
+		if pn, ok := c.info.Uses[id].(*types.PkgName); ok {
+			var out []types.Object
+			sc := pn.Imported().Scope()
+			for _, n := range sc.Names() {
+				out = append(out, sc.Lookup(n))
+			}
+			return out
+		}
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	if err := types.CheckExpr(c.fset, c.pkg, x.Pos(), x, info); err != nil {
+		return nil
+	}
+	tv, ok := info.Types[x]
+	if !ok || tv.Type == nil {
+		return nil
+	}
+	t := tv.Type
+	var out []types.Object
+	seen := map[string]bool{}
+	var fields func(t types.Type, depth int)
+	fields = func(t types.Type, depth int) {
+		if depth > 4 {
+			return
+		}
+		if pt, ok := t.Underlying().(*types.Pointer); ok {
+			t = pt.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return
+		}
+		for i := range st.NumFields() {
+			f := st.Field(i)
+			if !seen[f.Name()] {
+				seen[f.Name()] = true
+				out = append(out, f)
+			}
+		}
+		for i := range st.NumFields() {
+			if f := st.Field(i); f.Embedded() {
+				fields(f.Type(), depth+1)
+			}
+		}
+	}
+	if !tv.IsType() {
+		fields(t, 0)
+	}
+	mt := t
+	if _, ok := t.Underlying().(*types.Interface); !ok {
+		if _, isPtr := t.(*types.Pointer); !isPtr && !tv.IsType() {
+			mt = types.NewPointer(t)
+		}
+	}
+	ms := types.NewMethodSet(mt)
+	for i := range ms.Len() {
+		o := ms.At(i).Obj()
+		if !seen[o.Name()] {
+			seen[o.Name()] = true
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// inScope lists the objects visible at p, innermost first.
+func inScope(c *checked, path []ast.Node, p token.Pos) []types.Object {
+	var out []types.Object
+	var sc *types.Scope
+	for _, n := range path {
+		if s := c.info.Scopes[n]; s != nil {
+			sc = s.Innermost(p)
+			if sc == nil {
+				sc = s
+			}
+			break
+		}
+	}
+	if sc == nil {
+		sc = c.pkg.Scope()
+	}
+	for ; sc != nil; sc = sc.Parent() {
+		local := sc != c.pkg.Scope() && sc != types.Universe && sc.Parent() != types.Universe
+		for _, n := range sc.Names() {
+			o := sc.Lookup(n)
+			if local && o.Pos() > p {
+				continue // declared after the cursor
+			}
+			out = append(out, o)
+		}
+		if sc == c.pkg.Scope() {
+			// The file scope (imports) sits between the package and the
+			// function scopes; add the imports of the file.
+			for _, f := range path {
+				if af, ok := f.(*ast.File); ok {
+					if fs := c.info.Scopes[af]; fs != nil {
+						for _, n := range fs.Names() {
+							out = append(out, fs.Lookup(n))
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}

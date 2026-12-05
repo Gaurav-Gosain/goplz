@@ -34,6 +34,9 @@ type Config struct {
 	NoMemoryLimit bool
 	// Shared, if set, holds state that sessions of one daemon share.
 	Shared *Shared
+	// Indexer computes package indexes. Nil runs it in this process
+	// (tests); the marmot command runs it in child processes.
+	Indexer func(IndexRequest) ([]*Index, error)
 }
 
 // Shared is what the sessions of one process share: realms of imported
@@ -41,10 +44,13 @@ type Config struct {
 type Shared struct {
 	mu     sync.Mutex
 	realms map[string]*realm
+	idx    *sharedIndex
 }
 
 // NewShared returns an empty Shared.
-func NewShared() *Shared { return &Shared{realms: map[string]*realm{}} }
+func NewShared() *Shared {
+	return &Shared{realms: map[string]*realm{}, idx: &sharedIndex{store: newStore(), hasher: &hasher{files: map[string]fileHash{}}, graphs: map[string]*graphEntry{}}}
+}
 
 func envKey(env []string) string {
 	var keep []string
@@ -81,6 +87,7 @@ type server struct {
 	pfset     *token.FileSet
 	closed    bool
 	gorootDir string
+	roots     map[string]string // file -> workspace root
 }
 
 const maxChecked = 8
@@ -93,6 +100,9 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	if cfg.Env == nil {
 		cfg.Env = os.Environ()
 	}
+	if cfg.Shared == nil {
+		cfg.Shared = NewShared()
+	}
 	if !cfg.NoMemoryLimit {
 		debug.SetGCPercent(50)
 		debug.SetMemoryLimit(256 << 20)
@@ -104,7 +114,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	defer os.RemoveAll(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet()}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}}
 	r := newReader(in)
 	for {
 		m, err := r.read()
@@ -161,9 +171,15 @@ func (s *server) handle(m *message) {
 	case "initialize":
 		s.reply(m, map[string]any{
 			"capabilities": map[string]any{
-				"textDocumentSync":   map[string]any{"openClose": true, "change": 1, "save": map[string]any{"includeText": false}},
-				"definitionProvider": true,
-				"hoverProvider":      true,
+				"textDocumentSync":        map[string]any{"openClose": true, "change": 1, "save": map[string]any{"includeText": false}},
+				"definitionProvider":      true,
+				"hoverProvider":           true,
+				"referencesProvider":      true,
+				"implementationProvider":  true,
+				"renameProvider":          true,
+				"documentSymbolProvider":  true,
+				"workspaceSymbolProvider": true,
+				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
 			},
 			"serverInfo": map[string]any{"name": "marmot-golsp"},
 		}, nil)
@@ -201,6 +217,7 @@ func (s *server) handle(m *message) {
 		s.schedule(path, 300*time.Millisecond, false)
 	case "textDocument/didSave":
 		s.mu.Lock()
+		s.staleGraphs()
 		s.dropRealm()
 		s.metas = map[string]*pkgMeta{}
 		s.mu.Unlock()
@@ -213,6 +230,7 @@ func (s *server) handle(m *message) {
 		s.schedule(path, 0, false)
 	case "workspace/didChangeWatchedFiles":
 		s.mu.Lock()
+		s.staleGraphs()
 		s.dropRealm()
 		s.metas = map[string]*pkgMeta{}
 		s.cache = nil
@@ -220,6 +238,50 @@ func (s *server) handle(m *message) {
 	case "textDocument/definition":
 		s.mu.Lock()
 		res, err := s.definition(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "workspace/symbol":
+		var wp struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(m.Params, &wp)
+		s.mu.Lock()
+		res, err := s.workspaceSymbols(wp.Query)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/documentSymbol":
+		s.mu.Lock()
+		res, err := s.documentSymbols(path)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/completion":
+		s.mu.Lock()
+		res, err := s.completion(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/references":
+		var rp struct {
+			Context struct {
+				IncludeDeclaration bool `json:"includeDeclaration"`
+			} `json:"context"`
+		}
+		_ = json.Unmarshal(m.Params, &rp)
+		s.mu.Lock()
+		res, err := s.references(path, p.Position, rp.Context.IncludeDeclaration)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/implementation":
+		s.mu.Lock()
+		res, err := s.implementation(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/rename":
+		var rp struct {
+			NewName string `json:"newName"`
+		}
+		_ = json.Unmarshal(m.Params, &rp)
+		s.mu.Lock()
+		res, err := s.rename(path, p.Position, rp.NewName)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
@@ -493,6 +555,7 @@ func (s *server) objectAt(path string, pos lspPos) (*checked, *ast.Ident, types.
 	af := c.files[path]
 	text := c.text[path]
 	if af == nil || text == nil {
+		s.cfg.Log("%s is not a checked file of package %s (files %v)", path, c.meta.ID, c.meta.Files)
 		return c, nil, nil, nil
 	}
 	off := offsetOf(text, pos.Line, byteCol(lineAt(text, pos.Line), pos.Character))
@@ -661,11 +724,7 @@ func (s *server) hover(path string, pos lspPos) (any, error) {
 		}
 		return p.Name()
 	}
-	sig := types.ObjectString(obj, qual)
-	if pn, ok := obj.(*types.PkgName); ok {
-		sig = "package " + pn.Imported().Name() + " (" + strconnQuote(pn.Imported().Path()) + ")"
-	}
-	value := "```go\n" + sig + "\n```"
+	value := "```go\n" + s.hoverInst(c, id, obj, qual) + "\n```"
 	if p, ok := s.position(c, obj); ok {
 		if d := s.docOf(c, obj, p); d != "" {
 			value += "\n\n---\n\n" + strings.TrimSpace(d)

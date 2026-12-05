@@ -89,7 +89,9 @@ func variantFor(pkgs []listPkg, file string) (*pkgMeta, bool) {
 		switch {
 		case !isTest && p.ForTest == "":
 			files = append(append(files, p.GoFiles...), p.CgoFiles...)
-		case isTest && p.ForTest != "" && slices.Contains(p.XTestGoFiles, base) && strings.HasSuffix(p.Name, "_test"):
+		case isTest && p.ForTest != "" && strings.HasSuffix(p.Name, "_test") && (slices.Contains(p.XTestGoFiles, base) || slices.Contains(p.GoFiles, base)):
+			// go list -test names the files of the external test package
+			// in its GoFiles.
 			files = append(files, p.GoFiles...)
 			files = append(files, p.XTestGoFiles...)
 		case isTest && p.ForTest != "" && slices.Contains(p.TestGoFiles, base) && !strings.HasSuffix(p.Name, "_test"):

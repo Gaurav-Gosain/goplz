@@ -88,7 +88,9 @@ type DaemonConfig struct {
 	Idle time.Duration
 	// Worker runs whole-package checks (see Config.Worker).
 	Worker func(CheckRequest) (CheckResult, error)
-	Log    func(format string, args ...any)
+	// Indexer computes package indexes (see Config.Indexer).
+	Indexer func(IndexRequest) ([]*Index, error)
+	Log     func(format string, args ...any)
 }
 
 // ServeDaemon listens on the socket and serves clients until it has had
@@ -175,7 +177,7 @@ func serveConn(conn net.Conn, cfg DaemonConfig, shared *Shared) (err error) {
 	if len(env) == 0 {
 		env = os.Environ()
 	}
-	return Serve(Config{Env: env, Log: cfg.Log, Worker: cfg.Worker, NoMemoryLimit: true, Shared: shared}, br, conn)
+	return Serve(Config{Env: env, Log: cfg.Log, Worker: cfg.Worker, Indexer: cfg.Indexer, NoMemoryLimit: true, Shared: shared}, br, conn)
 }
 
 // Dial connects to the daemon of exe, starting one with start if none
