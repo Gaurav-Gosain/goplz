@@ -568,7 +568,11 @@ func (s *server) publish(file string, text []byte, ds []diag) {
 	}
 	out := []lspDiag{}
 	for _, d := range ds {
-		out = append(out, lspDiag{Range: rangeOf(text, d.Line, d.Col, d.EndLine, d.EndCol), Severity: 1, Source: d.Source, Message: d.Msg})
+		sev := d.Severity
+		if sev == 0 {
+			sev = 1
+		}
+		out = append(out, lspDiag{Range: rangeOf(text, d.Line, d.Col, d.EndLine, d.EndCol), Severity: sev, Source: d.Source, Message: d.Msg})
 	}
 	params := map[string]any{"uri": pathURI(file), "diagnostics": out}
 	if d := s.docs[file]; d != nil {

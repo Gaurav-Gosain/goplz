@@ -204,6 +204,20 @@ type diag struct {
 	EndCol    int
 	Msg       string
 	Source    string
+	Severity  int   `json:",omitempty"` // LSP severity; 0 means error
+	Fixes     []fix `json:",omitempty"`
+}
+
+// fix is a suggested fix of an analyzer diagnostic.
+type fix struct {
+	Msg   string
+	Edits []fixEdit
+}
+
+type fixEdit struct {
+	File                       string
+	Line, Col, EndLine, EndCol int // 0-based lines, byte columns
+	NewText                    string
 }
 
 // checked is a type checked package.
@@ -217,6 +231,8 @@ type checked struct {
 	diags  map[string][]diag // by file; only files with bodies
 	text   map[string][]byte // contents of the files with bodies
 	key    string
+	list   []*ast.File // the files in check order
+	sizes  types.Sizes
 }
 
 // source returns the text of a file: the open document or the file on disk.
@@ -279,6 +295,12 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 		Implicits:  map[ast.Node]types.Object{},
 		Instances:  map[*ast.Ident]types.Instance{},
 	}
+	if full {
+		// Analyzers need every expression's type.
+		c.info.Types = map[ast.Expr]types.TypeAndValue{}
+		c.info.FileVersions = map[*ast.File]string{}
+	}
+	c.list, c.sizes = files, r.sizes
 	conf := types.Config{
 		Importer:    &importer{r: r, meta: meta, sources: map[string]bool{}},
 		GoVersion:   meta.GoVersion,

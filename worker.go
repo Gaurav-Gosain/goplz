@@ -61,6 +61,10 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	for _, f := range meta.Files {
 		res.Diags = append(res.Diags, c.diags[f]...)
 	}
+	if len(res.Diags) == 0 {
+		// Analyzers run on packages that type check, as gopls's do.
+		res.Diags = append(res.Diags, analyze(c)...)
+	}
 	if meta.Error != "" && len(res.Diags) == 0 && len(meta.Files) > 0 {
 		res.Diags = append(res.Diags, diag{File: meta.Files[0], Msg: meta.Error, Source: "go list"})
 	}
