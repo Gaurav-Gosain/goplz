@@ -26,6 +26,13 @@ type client struct {
 
 func startServer(t *testing.T, env []string) *client {
 	t.Helper()
+	return startServerWith(t, Config{Env: env})
+}
+
+// startServerWith starts a server with cfg; sessions given the same Shared
+// share realms, checks and the index, as in a daemon.
+func startServerWith(t *testing.T, cfg Config) *client {
+	t.Helper()
 	if !strings.HasPrefix(os.Getenv("XDG_CACHE_HOME"), os.TempDir()) {
 		// Segments and manifests go to the test's own cache.
 		t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -40,7 +47,8 @@ func startServer(t *testing.T, env []string) *client {
 		}
 	}
 	go func() {
-		_ = Serve(Config{Env: env, NoMemoryLimit: true, Log: logf}, sr, sw)
+		cfg.NoMemoryLimit, cfg.Log = true, logf
+		_ = Serve(cfg, sr, sw)
 		_ = sw.Close()
 	}()
 	go c.readLoop(cr)

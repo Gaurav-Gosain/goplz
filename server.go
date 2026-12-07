@@ -2,6 +2,7 @@ package golsp
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ type Config struct {
 // Shared is what the sessions of one process share: realms of imported
 // packages, by environment, for sessions without unsaved documents.
 type Shared struct {
+	checks []sharedCheck // most recent first; under mu
 	rootMu sync.Mutex
 	roots  map[string]string // directory -> workspace root, by environment
 	mu     sync.Mutex
@@ -53,6 +55,35 @@ type Shared struct {
 // NewShared returns an empty Shared.
 func NewShared() *Shared {
 	return &Shared{realms: map[string]*realm{}, idx: &sharedIndex{store: newSegStore(""), hasher: &hasher{files: map[string]fileHash{}}, graphs: map[string]*graphEntry{}, keys: map[*graph]*keys{}}}
+}
+
+// sharedChecks bounds the checked packages that the sessions share.
+const sharedChecks = 16
+
+type sharedCheck struct {
+	key string
+	c   *checked
+}
+
+func (sh *Shared) check(key string) *checked {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for i, e := range sh.checks {
+		if e.key == key {
+			sh.checks = slices.Insert(slices.Delete(sh.checks, i, i+1), 0, e)
+			return e.c
+		}
+	}
+	return nil
+}
+
+func (sh *Shared) keep(key string, c *checked) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.checks = slices.Insert(sh.checks, 0, sharedCheck{key, c})
+	if len(sh.checks) > sharedChecks {
+		sh.checks = sh.checks[:sharedChecks]
+	}
 }
 
 // rootOf returns the workspace root of dir, cached.
@@ -110,6 +141,8 @@ type server struct {
 	closed    bool
 	gorootDir string
 	roots     map[string]string // file -> workspace root
+	wsRoot    string            // the client's root folder
+	pubVer    map[string]int    // open file -> version of the last publish
 }
 
 const maxChecked = 8
@@ -136,7 +169,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	defer os.RemoveAll(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}}
 	r := newReader(in)
 	for {
 		m, err := r.read()
@@ -191,6 +224,21 @@ func (s *server) handle(m *message) {
 	path := uriPath(p.TextDocument.URI)
 	switch m.Method {
 	case "initialize":
+		var ip struct {
+			RootURI          string `json:"rootUri"`
+			WorkspaceFolders []struct {
+				URI string `json:"uri"`
+			} `json:"workspaceFolders"`
+		}
+		_ = json.Unmarshal(m.Params, &ip)
+		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
+			ip.RootURI = ip.WorkspaceFolders[0].URI
+		}
+		if ip.RootURI != "" {
+			s.mu.Lock()
+			s.wsRoot = uriPath(ip.RootURI)
+			s.mu.Unlock()
+		}
 		s.reply(m, map[string]any{
 			"capabilities": map[string]any{
 				"textDocumentSync":        map[string]any{"openClose": true, "change": 1, "save": map[string]any{"includeText": false}},
@@ -402,7 +450,9 @@ func (s *server) getRealm() *realm {
 	}
 	if len(dirty) == 0 && s.cfg.Shared != nil {
 		sh := s.cfg.Shared
-		k := envKey(s.cfg.Env)
+		// One realm per environment and root folder: worktrees of a module
+		// have the same import paths but their own export data.
+		k := envKey(s.cfg.Env) + "\x00" + s.wsRoot
 		sh.mu.Lock()
 		r := sh.realms[k]
 		if r == nil || r.stale {
@@ -476,10 +526,27 @@ func (s *server) checkedFor(path string) (*checked, error) {
 		}
 	}
 	r := s.getRealm()
-	r.mu.Lock()
-	c := check(r, meta, s.source, bodies, false)
-	r.mu.Unlock()
-	c.key = key
+	// Sessions that check the same files against the same realm share the
+	// result.
+	h := sha256.New()
+	fmt.Fprintf(h, "%p\x00%s\x00%s\x00", r, key, strings.Join(meta.Files, "\x00"))
+	for _, f := range slices.Sorted(maps.Keys(bodies)) {
+		text, _ := s.source(f)
+		fmt.Fprintf(h, "%d\x00", len(text))
+		h.Write(text)
+	}
+	skey := string(h.Sum(nil))
+	c := s.cfg.Shared.check(skey)
+	if c == nil {
+		r.mu.Lock()
+		c = check(r, meta, s.source, bodies, false)
+		r.mu.Unlock()
+		if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
+			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
+		}
+		c.key = key
+		s.cfg.Shared.keep(skey, c)
+	}
 	s.cache = slices.Insert(s.cache, 0, c)
 	if len(s.cache) > maxChecked {
 		s.cache = s.cache[:maxChecked]
@@ -585,8 +652,13 @@ func (s *server) publishPkg(meta *pkgMeta, live *checked) {
 				text, _ = s.source(f)
 			}
 		}
-		if len(ds) == 0 && !s.shown[f] {
+		d := s.docs[f]
+		if len(ds) == 0 && !s.shown[f] && (d == nil || s.pubVer[f] == d.version) {
+			// Nothing to clear, and the client has an answer for this version.
 			continue
+		}
+		if d != nil {
+			s.pubVer[f] = d.version
 		}
 		s.shown[f] = len(ds) > 0
 		s.publish(f, text, ds)

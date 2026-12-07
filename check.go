@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/tools/go/gcexportdata"
 )
@@ -233,6 +234,7 @@ type checked struct {
 	key    string
 	list   []*ast.File // the files in check order
 	sizes  types.Sizes
+	timing struct{ parse, list, check time.Duration }
 }
 
 // source returns the text of a file: the open document or the file on disk.
@@ -242,6 +244,7 @@ type sourceFunc func(path string) ([]byte, bool)
 // keep declarations only; diagnostics are kept for files with bodies.
 // full checks every file with bodies.
 func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
+	t0 := time.Now()
 	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
 		diags: map[string][]diag{}, text: map[string][]byte{}}
 	var files []*ast.File
@@ -286,7 +289,9 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 		files = append(files, af)
 	}
 	slices.Sort(imports)
+	tParse := time.Now()
 	r.ensure(meta.Dir, slices.Compact(imports))
+	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
@@ -318,7 +323,10 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 			c.add(diagAt(p.Filename, p.Line, p.Column, c.text[p.Filename], te.Msg, "compiler"))
 		},
 	}
+	tCheck := time.Now()
 	c.pkg, _ = conf.Check(meta.Path, c.fset, files, c.info)
+	c.timing.check = time.Since(tCheck)
+	c.timing.parse = tParse.Sub(t0)
 	return c
 }
 

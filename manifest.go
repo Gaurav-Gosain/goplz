@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,6 +60,18 @@ func manifestPath(root, env string) string {
 	}
 	h := sha256.Sum256([]byte(root + "\x00" + env))
 	return filepath.Join(base, "marmot", "lsp", fmt.Sprintf("manifest-%d", manifestFormat), hex.EncodeToString(h[:16])+".json")
+}
+
+// goBinary returns the go command the server runs, with links resolved.
+func goBinary() string {
+	p, err := exec.LookPath("go")
+	if err != nil {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return p
 }
 
 func stampOf(path string) int64 {
@@ -153,6 +166,10 @@ func newManifest(g *graph, env string, h *hasher) *manifest {
 			}
 			m.Files[f] = manFile{Size: fi.Size(), MTime: fi.ModTime().UnixNano(), Sum: h.file(f, nil), Head: headOf(f, text)}
 		}
+	}
+	if gobin := goBinary(); gobin != "" {
+		// A new toolchain changes the standard library and export data.
+		m.Stamps[gobin] = stampOf(gobin)
 	}
 	for _, r := range g.moduleRoots() {
 		for _, n := range []string{"go.mod", "go.sum", "go.work", "go.work.sum"} {
