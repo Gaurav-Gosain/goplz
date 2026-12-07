@@ -17,6 +17,7 @@ func TestManifest(t *testing.T) {
 		"b/b.go":      "package b\n\nimport \"example.com/m/a\"\n\nfunc B() int { return a.A() }\n",
 		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { B() }\n",
 	})
+	dir = realDir(dir) // the server works on resolved paths
 	g, err := loadGraph(env, dir, "")
 	if err != nil {
 		t.Fatal(err)

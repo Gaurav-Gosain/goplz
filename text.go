@@ -96,7 +96,7 @@ func uriPath(uri string) string {
 	if err != nil {
 		return strings.TrimPrefix(uri, "file://")
 	}
-	return realPath(filepath.Clean(u.Path))
+	return filepath.Clean(u.Path)
 }
 
 func pathURI(path string) string {

@@ -41,7 +41,7 @@ func TestRestartWithoutGoList(t *testing.T) {
 	// The manifest is written in the background: wait for its listing.
 	ek := envKey(env)
 	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
-		if m := loadManifest(dir, ek); m != nil && len(m.Exports) > 0 {
+		if m := loadManifest(realDir(dir), ek); m != nil && len(m.Exports) > 0 {
 			break
 		}
 		if time.Since(start) > 5*time.Second {

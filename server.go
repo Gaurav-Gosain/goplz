@@ -231,7 +231,7 @@ func (s *server) handle(m *message) {
 	}()
 	var p tdParams
 	_ = json.Unmarshal(m.Params, &p)
-	path := uriPath(p.TextDocument.URI)
+	path := realPath(uriPath(p.TextDocument.URI))
 	switch m.Method {
 	case "initialize":
 		var ip struct {
