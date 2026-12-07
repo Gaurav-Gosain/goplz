@@ -246,7 +246,7 @@ func (s *server) handle(m *message) {
 		}
 		if ip.RootURI != "" {
 			s.mu.Lock()
-			s.wsRoot = uriPath(ip.RootURI)
+			s.wsRoot = realDir(uriPath(ip.RootURI))
 			s.mu.Unlock()
 		}
 		s.reply(m, map[string]any{
