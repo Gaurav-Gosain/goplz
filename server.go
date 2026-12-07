@@ -1,7 +1,6 @@
 package golsp
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -120,29 +119,35 @@ func envKey(env []string) string {
 type doc struct {
 	text    []byte
 	version int
+	decl    string // declHash of text at declVer
+	declVer int
+	// workerDecl is decl when the worker last checked the importers.
+	workerDecl string
 }
 
 type server struct {
-	cfg       Config
-	out       *writer
-	mu        sync.Mutex
-	docs      map[string]*doc
-	metas     map[string]*pkgMeta // by file
-	realm     *realm
-	tmp       string
-	cache     []*checked                   // most recent first
-	worker    map[string]map[string][]diag // package ID -> file -> diagnostics
-	wgen      map[string]int               // package ID -> generation of the worker run
-	shown     map[string]bool              // files with diagnostics published
-	timers    map[string]*time.Timer       // package ID -> pending diagnose
-	files     map[string]map[string]bool   // package ID -> its files (for publishing)
-	parsed    map[string]*ast.File         // declaration files parsed for hover (small cache)
-	pfset     *token.FileSet
-	closed    bool
-	gorootDir string
-	roots     map[string]string // file -> workspace root
-	wsRoot    string            // the client's root folder
-	pubVer    map[string]int    // open file -> version of the last publish
+	cfg        Config
+	out        *writer
+	mu         sync.Mutex
+	docs       map[string]*doc
+	metas      map[string]*pkgMeta // by file
+	realm      *realm
+	tmp        string
+	cache      []*checked                   // most recent first
+	worker     map[string]map[string][]diag // package ID -> file -> diagnostics
+	wgen       map[string]int               // package ID -> generation of the worker run
+	shown      map[string]bool              // files with diagnostics published
+	timers     map[string]*time.Timer       // package ID -> pending diagnose
+	files      map[string]map[string]bool   // package ID -> its files (for publishing)
+	parsed     map[string]*ast.File         // declaration files parsed for hover (small cache)
+	pfset      *token.FileSet
+	closed     bool
+	gorootDir  string
+	roots      map[string]string         // file -> workspace root
+	wsRoot     string                    // the client's root folder
+	pendingImp map[string]bool           // file -> a pending worker run also checks importers
+	workerVer  map[string]map[string]int // package ID -> open file -> version the worker saw
+	pubVer     map[string]int            // open file -> version of the last publish
 }
 
 const maxChecked = 8
@@ -169,7 +174,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	defer os.RemoveAll(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, workerVer: map[string]map[string]int{}}
 	r := newReader(in)
 	for {
 		m, err := r.read()
@@ -261,7 +266,10 @@ func (s *server) handle(m *message) {
 			return
 		}
 		s.mu.Lock()
-		s.docs[path] = &doc{text: []byte(p.TextDocument.Text), version: p.TextDocument.Version}
+		d := &doc{text: []byte(p.TextDocument.Text), version: p.TextDocument.Version}
+		d.decl, d.declVer = declHash(path, d.text), d.version
+		d.workerDecl = d.decl
+		s.docs[path] = d
 		s.staleFor(path)
 		s.mu.Unlock()
 		s.schedule(path, 0, true)
@@ -282,9 +290,33 @@ func (s *server) handle(m *message) {
 			d.text = slices.Concat(d.text[:a], []byte(ch.Text), d.text[b:])
 		}
 		d.version = p.TextDocument.Version
+		d.decl, d.declVer = declHash(path, d.text), d.version
+		declChanged := d.decl != d.workerDecl
+		if declChanged {
+			d.workerDecl = d.decl
+		}
 		s.staleFor(path)
 		s.mu.Unlock()
+		// The open file now; the whole package (other files, analyzers) when
+		// typing pauses; importers soon after a declaration changes.
 		s.schedule(path, 300*time.Millisecond, false)
+		if declChanged {
+			// Open files of other packages may use the changed declarations.
+			s.mu.Lock()
+			others := []string{}
+			for f := range s.docs {
+				if m := s.metas[f]; f != path && (m == nil || !slices.Contains(m.Files, path)) {
+					others = append(others, f)
+				}
+			}
+			s.mu.Unlock()
+			for _, f := range others {
+				s.schedule(f, 300*time.Millisecond, false)
+			}
+			s.scheduleWorker(path, 500*time.Millisecond, true)
+		} else {
+			s.scheduleWorker(path, 2*time.Second, false)
+		}
 	case "textDocument/didSave":
 		s.mu.Lock()
 		s.staleGraphs()
@@ -398,26 +430,23 @@ func (s *server) handle(m *message) {
 }
 
 // staleFor drops what an edit of path invalidates: checked packages that
-// contain it, and the realm if its package was imported from export data.
+// contain it. The realm stays: getRealm makes a new one only when the
+// declarations of the unsaved documents change.
 func (s *server) staleFor(path string) {
 	s.index().gen.Add(1)
 	s.cache = slices.DeleteFunc(s.cache, func(c *checked) bool { return slices.Contains(c.meta.Files, path) })
-	if meta := s.metas[path]; meta != nil && s.realm != nil && s.realm.hasRead(meta.Path) {
-		s.dropRealm()
-	}
-	if s.realm != nil && s.realm.overlay == "" {
-		// The first unsaved document: leave the shared realm.
-		s.realm = nil
-	}
 }
 
 // dropRealm forgets the realm; a shared one is marked stale for every
 // session.
 func (s *server) dropRealm() {
-	if s.realm != nil {
-		s.realm.mu.Lock()
-		s.realm.stale = true
-		s.realm.mu.Unlock()
+	if r := s.realm; r != nil {
+		if r.base != nil {
+			r = r.base
+		}
+		r.mu.Lock()
+		r.stale = true
+		r.mu.Unlock()
 	}
 	s.realm = nil
 }
@@ -430,47 +459,72 @@ func (s *server) source(path string) ([]byte, bool) {
 	return b, err == nil
 }
 
-// getRealm returns the realm, making a new one with an overlay of the
-// unsaved documents.
+// getRealm returns the realm of the session: the shared realm of its root
+// folder, or, with unsaved documents, a child of it that reads their
+// packages from source. Edits inside function bodies keep the child.
 func (s *server) getRealm() *realm {
-	if s.realm != nil {
-		s.realm.mu.Lock()
-		stale := s.realm.stale
-		s.realm.mu.Unlock()
-		if !stale {
-			return s.realm
-		}
-		s.realm = nil
+	base := s.baseRealm()
+	dirty := s.dirtyDocs()
+	if len(dirty) == 0 {
+		s.realm = base
+		return base
 	}
-	dirty := map[string][]byte{}
-	for path, d := range s.docs {
-		if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, d.text) {
-			dirty[path] = d.text
+	fromSource := map[string]bool{}
+	var parts []string
+	for _, p := range slices.Sorted(maps.Keys(dirty)) {
+		d := s.docs[p]
+		if d == nil {
+			continue
+		}
+		if d.declVer != d.version || d.decl == "" {
+			d.decl, d.declVer = declHash(p, d.text), d.version
+		}
+		parts = append(parts, p+" "+d.decl)
+		if m := s.metas[p]; m != nil {
+			fromSource[m.Path] = true
 		}
 	}
-	if len(dirty) == 0 && s.cfg.Shared != nil {
-		sh := s.cfg.Shared
-		// One realm per environment and root folder: worktrees of a module
-		// have the same import paths but their own export data.
-		k := envKey(s.cfg.Env) + "\x00" + s.wsRoot
-		sh.mu.Lock()
-		r := sh.realms[k]
-		if r == nil || r.stale {
-			r = newRealm(s.cfg.Env, "")
-			sh.realms[k] = r
-		}
-		sh.mu.Unlock()
-		s.realm = r
+	key := strings.Join(parts, "\x00")
+	if r := s.realm; r != nil && r.base == base && r.key == key && !r.isStale() {
 		return r
 	}
-	dir, _ := os.MkdirTemp(s.tmp, "ov")
+	s.realm = base.child(fromSource, s.source, key)
+	return s.realm
+}
+
+// baseRealm returns the shared realm of the session's root folder and
+// environment: worktrees of a module have the same import paths but their
+// own export data.
+func (s *server) baseRealm() *realm {
+	sh := s.cfg.Shared
+	k := envKey(s.cfg.Env) + "\x00" + s.wsRoot
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	r := sh.realms[k]
+	if r == nil || r.isStale() {
+		r = newRealm(s.cfg.Env, "")
+		sh.realms[k] = r
+	}
+	return r
+}
+
+// overlayFile writes a go command overlay of the unsaved documents for
+// commands that must see them (the workspace graph), or returns "".
+func (s *server) overlayFile() string {
+	dirty := s.dirtyDocs()
+	if len(dirty) == 0 {
+		return ""
+	}
+	dir, err := os.MkdirTemp(s.tmp, "ov")
+	if err != nil {
+		return ""
+	}
 	ov, err := writeOverlay(dir, dirty)
 	if err != nil {
 		s.cfg.Log("overlay: %v", err)
-		ov = ""
+		return ""
 	}
-	s.realm = newRealm(s.cfg.Env, ov)
-	return s.realm
+	return ov
 }
 
 func (s *server) metaFor(path string) (*pkgMeta, error) {
@@ -484,13 +538,17 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 		if root == "" {
 			root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
 		}
-		if m = metaFromGraph(s.cheapGraph(root), path); m != nil {
+		if m = metaFromGraph(s.cheapGraph(root, s.dirtyDocs()), path); m != nil {
 			s.roots[path] = root
 		}
 	}
 	if m == nil {
 		var err error
-		if m, err = pkgFor(s.cfg.Env, path, s.getRealm().overlay); err != nil {
+		ov := ""
+		if _, err := os.Stat(path); err != nil {
+			ov = s.overlayFile() // a new file that is not saved yet
+		}
+		if m, err = pkgFor(s.cfg.Env, path, ov); err != nil {
 			return nil, err
 		}
 	}
@@ -519,13 +577,13 @@ func (s *server) checkedFor(path string) (*checked, error) {
 		}
 	}
 	key := meta.ID + "|" + strings.Join(slices.Sorted(maps.Keys(bodies)), ",")
+	r := s.getRealm()
 	for i, c := range s.cache {
-		if c.key == key && c.meta == meta {
+		if c.key == key && c.meta == meta && c.realm == r {
 			s.cache = slices.Insert(slices.Delete(s.cache, i, i+1), 0, c)
 			return c, nil
 		}
 	}
-	r := s.getRealm()
 	// Sessions that check the same files against the same realm share the
 	// result.
 	h := sha256.New()
@@ -540,6 +598,7 @@ func (s *server) checkedFor(path string) (*checked, error) {
 	if c == nil {
 		r.mu.Lock()
 		c = check(r, meta, s.source, bodies, false)
+		c.realm = r
 		r.mu.Unlock()
 		if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
 			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
@@ -562,7 +621,32 @@ func (s *server) schedule(path string, delay time.Duration, withWorker bool) {
 	if t := s.timers[path]; t != nil {
 		t.Stop()
 	}
-	s.timers[path] = time.AfterFunc(delay, func() { s.diagnose(path, withWorker || delay > 0) })
+	s.timers[path] = time.AfterFunc(delay, func() { s.diagnose(path, withWorker) })
+}
+
+// scheduleWorker runs the whole-package check of path's package after
+// delay, and with importers also checks the workspace packages that import
+// it. A later call for the same file restarts the delay but keeps importers.
+func (s *server) scheduleWorker(path string, delay time.Duration, importers bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := "w\x00" + path
+	if t := s.timers[k]; t != nil {
+		if t.Stop() && s.pendingImp[path] {
+			importers = true
+		}
+	}
+	s.pendingImp[path] = importers
+	s.timers[k] = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		imp := s.pendingImp[path]
+		delete(s.pendingImp, path)
+		s.mu.Unlock()
+		s.diagnose(path, true)
+		if imp {
+			s.diagnoseImporters(path)
+		}
+	})
 }
 
 func (s *server) diagnose(path string, withWorker bool) {
@@ -588,11 +672,42 @@ func (s *server) diagnose(path string, withWorker bool) {
 		s.mu.Unlock()
 		return
 	}
-	s.wgen[meta.ID]++
-	gen := s.wgen[meta.ID]
-	req := CheckRequest{File: path, Env: s.cfg.Env, Overlays: map[string]string{}}
+	s.mu.Unlock()
+	s.runWorker([]*pkgMeta{meta})
+}
+
+// runWorker checks packages whole in a worker process and publishes the
+// results. It hands the worker the session realm's export listing and the
+// unsaved documents, so the worker runs no go list for them.
+func (s *server) runWorker(metas []*pkgMeta) {
+	s.mu.Lock()
+	r := s.getRealm()
+	req := CheckRequest{File: metas[0].Files[0], Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
+	if r.base != nil {
+		r.mu.Lock()
+		maps.Copy(req.Exports, r.exports)
+		r.mu.Unlock()
+		req.Source = slices.Sorted(maps.Keys(r.fromSource))
+	} else {
+		r.mu.Lock()
+		maps.Copy(req.Exports, r.exports)
+		r.mu.Unlock()
+	}
+	versions := map[string]int{}
 	for p, d := range s.docs {
 		req.Overlays[p] = string(d.text)
+		versions[p] = d.version
+	}
+	gens := map[string]int{}
+	for _, m := range metas {
+		s.wgen[m.ID]++
+		gens[m.ID] = s.wgen[m.ID]
+		if s.files[m.ID] == nil {
+			s.files[m.ID] = map[string]bool{}
+		}
+		for _, f := range m.Files {
+			s.files[m.ID][f] = true
+		}
 	}
 	s.mu.Unlock()
 	go func() {
@@ -602,25 +717,85 @@ func (s *server) diagnose(path string, withWorker bool) {
 		}
 		res, err := run(req)
 		if err != nil {
-			s.cfg.Log("worker %s: %v", meta.ID, err)
+			s.cfg.Log("worker %s: %v", metas[0].ID, err)
 			return
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.wgen[meta.ID] != gen {
-			return
-		}
-		w := map[string][]diag{}
+		byPkg := map[string]map[string][]diag{}
 		for _, d := range res.Diags {
-			w[d.File] = append(w[d.File], d)
+			id := d.Pkg
+			if id == "" {
+				id = metas[0].ID
+			}
+			if byPkg[id] == nil {
+				byPkg[id] = map[string][]diag{}
+			}
+			byPkg[id][d.File] = append(byPkg[id][d.File], d)
 		}
-		s.worker[meta.ID] = w
-		var live *checked
-		if s.anyOpen(meta) {
-			live, _ = s.checkedFor(firstOpen(meta, s.docs))
+		for _, m := range metas {
+			if s.wgen[m.ID] != gens[m.ID] {
+				continue // a later run is on its way
+			}
+			s.worker[m.ID] = byPkg[m.ID]
+			wv := map[string]int{}
+			for _, f := range m.Files {
+				if v, ok := versions[f]; ok {
+					wv[f] = v
+				}
+			}
+			s.workerVer[m.ID] = wv
+			var live *checked
+			if s.anyOpen(m) {
+				live, _ = s.checkedFor(firstOpen(m, s.docs))
+			}
+			s.publishPkg(m, live)
 		}
-		s.publishPkg(meta, live)
 	}()
+}
+
+// diagnoseImporters checks the workspace packages that import the package
+// of path, directly or not, when the workspace graph is at hand.
+func (s *server) diagnoseImporters(path string) {
+	s.mu.Lock()
+	meta, err := s.metaFor(path)
+	root := s.roots[path]
+	if root == "" {
+		root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return
+	}
+	g, err := s.graphAt(root, "", nil)
+	if err != nil {
+		s.cfg.Log("importers of %s: %v", path, err)
+		return
+	}
+	s.mu.Lock()
+	seen := map[string]bool{meta.ID: true}
+	var metas []*pkgMeta
+	var walk func(id string)
+	walk = func(id string) {
+		for _, r := range g.rdeps[id] {
+			if seen[r] {
+				continue
+			}
+			seen[r] = true
+			if w := g.pkgs[r]; w != nil && w.main {
+				metas = append(metas, w.meta)
+			}
+			walk(r)
+		}
+	}
+	for _, id := range g.byPath[meta.Path] {
+		walk(id)
+	}
+	s.mu.Unlock()
+	if len(metas) > 0 {
+		s.cfg.Log("checking %d importers of %s", len(metas), meta.Path)
+		s.runWorker(metas)
+	}
 }
 
 func (s *server) anyOpen(meta *pkgMeta) bool {
@@ -646,6 +821,15 @@ func (s *server) publishPkg(meta *pkgMeta, live *checked) {
 		if s.docs[f] != nil && live != nil {
 			ds = live.diags[f]
 			text = s.docs[f].text
+			if s.workerVer[meta.ID][f] == s.docs[f].version {
+				// The worker saw this version: add what only it reports
+				// (analyzers).
+				for _, d := range w[f] {
+					if d.Source != "compiler" && d.Source != "syntax" && d.Source != "go list" {
+						ds = append(slices.Clip(ds), d)
+					}
+				}
+			}
 		} else {
 			ds = w[f]
 			if len(ds) > 0 {

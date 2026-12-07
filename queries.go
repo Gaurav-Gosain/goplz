@@ -53,6 +53,13 @@ func (s *server) graphFor(path string) (*graph, error) {
 		root = s.cfg.Shared.rootOf(s.cfg.Env, dir)
 		s.roots[path] = root
 	}
+	return s.graphAt(root, s.overlayFile(), s.dirtyDocs())
+}
+
+// graphAt returns the workspace graph of root: from memory, from a valid
+// manifest, or from go list (with overlay, the unsaved documents). It uses
+// no session state, so callers may run it without the session lock.
+func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph, error) {
 	si := s.index()
 	k := root + "\x00" + envKey(s.cfg.Env)
 	si.mu.Lock()
@@ -61,11 +68,10 @@ func (s *server) graphFor(path string) (*graph, error) {
 	if e != nil && !e.stale {
 		return e.g, nil
 	}
-	if g := s.cheapGraph(root); g != nil {
+	if g := s.cheapGraph(root, dirty); g != nil {
 		return g, nil
 	}
 	env := envKey(s.cfg.Env)
-	overlay := s.getRealm().overlay
 	g, err := loadGraph(s.cfg.Env, root, overlay)
 	if err != nil {
 		return nil, err
@@ -94,7 +100,7 @@ func (s *server) graphFor(path string) (*graph, error) {
 
 // cheapGraph returns the graph of root when it costs no go list: the graph
 // in memory, or one from a manifest whose stamps hold.
-func (s *server) cheapGraph(root string) *graph {
+func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 	si := s.index()
 	env := envKey(s.cfg.Env)
 	k := root + "\x00" + env
@@ -114,7 +120,7 @@ func (s *server) cheapGraph(root string) *graph {
 		return nil
 	}
 	ok, changed := m.valid(si.hasher)
-	if !ok || !m.headsMatch(s.dirtyDocs()) {
+	if !ok || !m.headsMatch(dirty) {
 		return nil
 	}
 	g := m.graph()

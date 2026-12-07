@@ -15,6 +15,13 @@ type CheckRequest struct {
 	File     string
 	Env      []string
 	Overlays map[string]string // open documents: path -> text
+	// Pkgs are the packages to check; empty means the package of File.
+	Pkgs []*pkgMeta
+	// Exports is the export listing of the session realm; with it the
+	// worker runs no go list. Source names the packages with unsaved
+	// documents, which it reads from source instead of export data.
+	Exports map[string]listed
+	Source  []string
 }
 
 // CheckResult is the diagnostics of every file of the package.
@@ -26,28 +33,9 @@ type CheckResult struct {
 // RunCheck type checks the package of req.File with every function body
 // and returns its diagnostics. It is what the worker process runs.
 func RunCheck(req CheckRequest) (CheckResult, error) {
-	tmp, err := os.MkdirTemp("", "marmot-lsp-check-")
-	if err != nil {
-		return CheckResult{}, err
-	}
-	defer os.RemoveAll(tmp)
-	dirty := map[string][]byte{}
-	for p, t := range req.Overlays {
-		if b, err := os.ReadFile(p); err != nil || !bytes.Equal(b, []byte(t)) {
-			dirty[p] = []byte(t)
-		}
-	}
-	ov, err := writeOverlay(tmp, dirty)
-	if err != nil {
-		return CheckResult{}, err
-	}
 	env := req.Env
 	if env == nil {
 		env = os.Environ()
-	}
-	meta, err := pkgFor(env, req.File, ov)
-	if err != nil {
-		return CheckResult{}, err
 	}
 	src := func(path string) ([]byte, bool) {
 		if t, ok := req.Overlays[path]; ok {
@@ -56,17 +44,67 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		b, err := os.ReadFile(path)
 		return b, err == nil
 	}
-	c := check(newRealm(env, ov), meta, src, nil, true)
-	res := CheckResult{Package: meta.ID}
-	for _, f := range meta.Files {
-		res.Diags = append(res.Diags, c.diags[f]...)
+	var r *realm
+	metas := req.Pkgs
+	if req.Exports != nil {
+		r = newRealm(env, "")
+		r.exports = req.Exports
+		r.src = src
+		r.fromSource = map[string]bool{}
+		for _, p := range req.Source {
+			r.fromSource[p] = true
+		}
+	} else {
+		// Without a listing: go list with an overlay of the unsaved documents.
+		tmp, err := os.MkdirTemp("", "marmot-lsp-check-")
+		if err != nil {
+			return CheckResult{}, err
+		}
+		defer os.RemoveAll(tmp)
+		dirty := map[string][]byte{}
+		for p, t := range req.Overlays {
+			if b, err := os.ReadFile(p); err != nil || !bytes.Equal(b, []byte(t)) {
+				dirty[p] = []byte(t)
+			}
+		}
+		ov, err := writeOverlay(tmp, dirty)
+		if err != nil {
+			return CheckResult{}, err
+		}
+		r = newRealm(env, ov)
+		if len(metas) == 0 {
+			meta, err := pkgFor(env, req.File, ov)
+			if err != nil {
+				return CheckResult{}, err
+			}
+			metas = []*pkgMeta{meta}
+		}
 	}
-	if len(res.Diags) == 0 {
-		// Analyzers run on packages that type check, as gopls's do.
-		res.Diags = append(res.Diags, analyze(c)...)
+	if len(metas) == 0 {
+		meta, err := pkgFor(env, req.File, "")
+		if err != nil {
+			return CheckResult{}, err
+		}
+		metas = []*pkgMeta{meta}
 	}
-	if meta.Error != "" && len(res.Diags) == 0 && len(meta.Files) > 0 {
-		res.Diags = append(res.Diags, diag{File: meta.Files[0], Msg: meta.Error, Source: "go list"})
+	res := CheckResult{Package: metas[0].ID}
+	for _, meta := range metas {
+		c := check(r, meta, src, nil, true)
+		var ds []diag
+		for _, f := range meta.Files {
+			ds = append(ds, c.diags[f]...)
+		}
+		if len(ds) == 0 {
+			// Analyzers run on packages that type check, as gopls's do.
+			ds = append(ds, analyze(c)...)
+		}
+		if meta.Error != "" && len(ds) == 0 && len(meta.Files) > 0 {
+			ds = append(ds, diag{File: meta.Files[0], Msg: meta.Error, Source: "go list"})
+		}
+		for i := range ds {
+			ds[i].Pkg = meta.ID
+		}
+		res.Diags = append(res.Diags, ds...)
 	}
 	return res, nil
 }

@@ -2,6 +2,8 @@ package golsp
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/tools/go/gcexportdata"
@@ -34,6 +37,43 @@ type realm struct {
 	exports map[string]listed         // by import path
 	sizes   types.Sizes
 	overlay string // go command overlay of unsaved documents, or ""
+
+	// A session with unsaved documents checks against a child of the shared
+	// realm: it has the export listing of its base, and reads the packages
+	// with unsaved documents (fromSource) from source with src, without
+	// bodies. No go list runs for an edit.
+	base       *realm
+	fromSource map[string]bool // import paths
+	src        sourceFunc
+	key        string // the declarations of the unsaved documents it reflects
+}
+
+// child returns a realm for unsaved documents: the packages in fromSource
+// come from src, everything else from r's export listing.
+// childRealms counts child realms made (tests).
+var childRealms atomic.Int64
+
+func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *realm {
+	childRealms.Add(1)
+	c := newRealmSizes(r.env, "", r.sizes)
+	r.mu.Lock()
+	for p, l := range r.exports {
+		c.exports[p] = l
+	}
+	r.mu.Unlock()
+	c.base, c.fromSource, c.src, c.key = r, fromSource, src, key
+	return c
+}
+
+// isStale reports whether r or its base was dropped.
+func (r *realm) isStale() bool {
+	r.mu.Lock()
+	st := r.stale
+	r.mu.Unlock()
+	if !st && r.base != nil {
+		return r.base.isStale()
+	}
+	return st
 }
 
 type listed struct {
@@ -45,8 +85,12 @@ type listed struct {
 }
 
 func newRealm(env []string, overlay string) *realm {
+	return newRealmSizes(env, overlay, types.SizesFor("gc", goEnvOf(env, "GOARCH")))
+}
+
+func newRealmSizes(env []string, overlay string, sizes types.Sizes) *realm {
 	return &realm{env: env, fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, read: map[string]bool{},
-		exports: map[string]listed{}, sizes: types.SizesFor("gc", goEnvOf(env, "GOARCH")), overlay: overlay}
+		exports: map[string]listed{}, sizes: sizes, overlay: overlay}
 }
 
 func goEnvOf(env []string, k string) string {
@@ -60,12 +104,6 @@ func goEnvOf(env []string, k string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func (r *realm) hasRead(path string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.read[path]
 }
 
 // ensure lists the export data of paths and their dependencies.
@@ -134,7 +172,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	}
 	r.ensure(dir, []string{path})
 	l := r.exports[path]
-	if l.Export != "" {
+	if l.Export != "" && !r.fromSource[path] {
 		if p, err := r.readExport(path, l.Export); err == nil {
 			return p, nil
 		}
@@ -152,7 +190,11 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, f := range l.GoFiles {
-		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), nil, parser.SkipObjectResolution)
+		var text []byte // nil: the parser reads the file
+		if r.src != nil {
+			text, _ = r.src(filepath.Join(l.Dir, f))
+		}
+		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), text, parser.SkipObjectResolution)
 		if af != nil {
 			stripBodies(af)
 			files = append(files, af)
@@ -205,8 +247,9 @@ type diag struct {
 	EndCol    int
 	Msg       string
 	Source    string
-	Severity  int   `json:",omitempty"` // LSP severity; 0 means error
-	Fixes     []fix `json:",omitempty"`
+	Severity  int    `json:",omitempty"` // LSP severity; 0 means error
+	Pkg       string `json:",omitempty"` // the package ID, from the worker
+	Fixes     []fix  `json:",omitempty"`
 }
 
 // fix is a suggested fix of an analyzer diagnostic.
@@ -235,6 +278,7 @@ type checked struct {
 	list   []*ast.File // the files in check order
 	sizes  types.Sizes
 	timing struct{ parse, list, check time.Duration }
+	realm  *realm // the realm it was checked against
 }
 
 // source returns the text of a file: the open document or the file on disk.
@@ -352,4 +396,32 @@ func diagAt(file string, line, col int, text []byte, msg, source string) diag {
 
 func isIdentByte(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+}
+
+// declHash hashes a file without its function bodies: an edit that keeps it
+// keeps the package's declarations.
+func declHash(path string, text []byte) string {
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
+	h := sha256.New()
+	if f == nil {
+		h.Write(text)
+	} else {
+		tf := fset.File(f.Pos())
+		last := 0
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || !fd.Body.Rbrace.IsValid() {
+				continue
+			}
+			a, b := tf.Offset(fd.Body.Lbrace), tf.Offset(fd.Body.Rbrace)+1
+			if a < last || b > len(text) {
+				continue
+			}
+			h.Write(text[last:a])
+			last = b
+		}
+		h.Write(text[last:])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }

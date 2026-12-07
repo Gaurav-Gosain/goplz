@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -142,7 +143,8 @@ func (c *client) notify(method string, params any) {
 // waitDiags waits until file has diagnostics that satisfy ok.
 func (c *client) waitDiags(file string, ok func([]map[string]any) bool) []map[string]any {
 	c.t.Helper()
-	deadline := time.After(2 * time.Minute)
+	// Under the 30 s of a local probe, so a failure prints what arrived.
+	deadline := time.After(12 * time.Second)
 	for {
 		c.mu.Lock()
 		d, seen := c.diags[file]
@@ -153,6 +155,9 @@ func (c *client) waitDiags(file string, ok func([]map[string]any) bool) []map[st
 		select {
 		case <-c.dch:
 		case <-deadline:
+			buf := make([]byte, 1<<20)
+			n := runtime.Stack(buf, true)
+			c.t.Logf("goroutines:\n%s", buf[:n])
 			c.t.Fatalf("diagnostics of %s: got %v", file, d)
 		}
 	}

@@ -21,4 +21,13 @@ func TestAnalyzers(t *testing.T) {
 	if m, _ := ds[0]["message"].(string); !strings.Contains(m, "wrong type string") || ds[0]["source"] != "printf" || ds[0]["severity"].(float64) != 2 {
 		t.Errorf("printf diagnostic: %v", ds)
 	}
+
+	// An open file shows analyzer results too, once the worker has seen its
+	// version.
+	cFile := filepath.Join(dir, "b", "c.go")
+	cSrc := "package b\n\nimport \"fmt\"\n\nfunc G() { fmt.Printf(\"%d\\n\", \"s\") }\n"
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(cFile), "languageId": "go", "version": 1, "text": cSrc}})
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(cFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": cSrc + "\n// edited\n"}}})
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "wrong type string") })
 }
