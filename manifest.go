@@ -42,7 +42,7 @@ type manExport struct {
 	L   listed
 }
 
-const manifestFormat = 2
+const manifestFormat = 3
 
 type manPkg struct {
 	Meta    pkgMeta

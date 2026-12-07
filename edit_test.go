@@ -1,6 +1,8 @@
 package golsp
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -119,5 +121,71 @@ func TestBodyEditKeepsRealm(t *testing.T) {
 	}
 	if n := childRealms.Load() - before; n > 1 {
 		t.Errorf("5 body edits made %d realms, want at most 1", n)
+	}
+}
+
+// Typing in a function body keeps one checked version of the package in
+// the shared cache, not one per keystroke.
+func TestSharedCheckKeepsLatest(t *testing.T) {
+	env := testEnv(t)
+	src := func(n int) string { return fmt.Sprintf("package a\n\nfunc F() int { return %d }\n", n) }
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": src(0),
+	})
+	sh := NewShared()
+	c := startServerWith(t, Config{Env: env, Shared: sh})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile := filepath.Join(dir, "a", "a.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": src(0)}})
+	for i := 1; i <= 6; i++ {
+		c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 1 + i},
+			"contentChanges": []any{map[string]any{"text": src(i)}}})
+		// A hover checks the current version.
+		c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": find(t, src(i), "F", 0, 0)})
+	}
+	sh.mu.Lock()
+	n := 0
+	for _, e := range sh.checks {
+		if e.c.meta.Path == "example.com/m/a" {
+			n++
+		}
+	}
+	sh.mu.Unlock()
+	if n > 2 {
+		t.Errorf("the shared cache holds %d versions of package a", n)
+	}
+}
+
+// With an unsaved change of declarations, the definition of the changed
+// function from another package is in its file, and the child realm reads
+// no export data that the change cannot reach.
+func TestChildRealmSharesBase(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nimport \"fmt\"\n\nfunc F() int { fmt.Println(); return 1 }\n"
+	aNew := "package a\n\nimport \"fmt\"\n\n// F is new.\nfunc F() string { fmt.Println(); return \"\" }\n"
+	bSrc := "package b\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/a\"\n)\n\nvar X = a.F()\n\nfunc G() { fmt.Println(X) }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"b/b.go": bSrc,
+	})
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile, bFile := filepath.Join(dir, "a", "a.go"), filepath.Join(dir, "b", "b.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "languageId": "go", "version": 1, "text": bSrc}})
+	at := map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}, "position": find(t, bSrc, "F", 0, 0)}
+	c.call("textDocument/hover", at)
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	before := exportReads.Load()
+	var locs []location
+	_ = json.Unmarshal(c.call("textDocument/definition", at), &locs)
+	if len(locs) != 1 || uriPath(locs[0].URI) != aFile || locs[0].Range.Start != find(t, aNew, "F", 1, 0) {
+		t.Errorf("definition of a.F after the change: %+v", locs)
+	}
+	if n := exportReads.Load() - before; n != 0 {
+		t.Errorf("the child realm read %d export files that the change does not reach", n)
 	}
 }

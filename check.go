@@ -47,8 +47,9 @@ type realm struct {
 	base       *realm
 	fromSource map[string]bool // import paths
 	src        sourceFunc
-	key        string // the declarations of the unsaved documents it reflects
-	root       string // the workspace root of a shared realm
+	key        string          // the declarations of the unsaved documents it reflects
+	reach      map[string]bool // memo of reaches
+	root       string          // the workspace root of a shared realm
 	// listed, when set, receives what go list found (the manifest keeps it).
 	listed func(map[string]listed)
 }
@@ -61,6 +62,7 @@ var childRealms atomic.Int64
 func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *realm {
 	childRealms.Add(1)
 	c := newRealmSizes(r.env, "", r.sizes)
+	c.fset = r.fset // one position space: the child shares packages of r
 	r.mu.Lock()
 	for p, l := range r.exports {
 		c.exports[p] = l
@@ -86,6 +88,7 @@ type listed struct {
 	Dir     string
 	Name    string
 	GoFiles []string
+	Imports []string `json:",omitempty"` // resolved import paths
 	Error   string
 }
 
@@ -122,7 +125,7 @@ func (r *realm) ensure(dir string, paths []string) {
 	if len(missing) == 0 {
 		return
 	}
-	args := []string{"list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir,Name,GoFiles,Error"}
+	args := []string{"list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir,Name,GoFiles,Imports,Error"}
 	if r.overlay != "" {
 		args = append(args, "-overlay", r.overlay)
 	}
@@ -180,6 +183,17 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	}
 	r.ensure(dir, []string{path})
 	l := r.exports[path]
+	if r.base != nil && !r.reaches(path) {
+		// The unsaved documents cannot change it: the base realm's package.
+		r.base.mu.Lock()
+		p, err := r.base.load(dir, path, map[string]bool{})
+		r.base.mu.Unlock()
+		if err == nil {
+			r.pkgs[path] = p
+			r.read[path] = true
+			return p, nil
+		}
+	}
 	if l.Export != "" && !r.fromSource[path] {
 		if p, err := r.readExport(path, l.Export); err == nil {
 			return p, nil
@@ -195,7 +209,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	// No export data (the package does not compile): its declarations from
 	// source, without function bodies.
 	sources[path] = true
-	fset := token.NewFileSet()
+	fset := r.fset // positions of its objects resolve through the realm
 	var files []*ast.File
 	for _, f := range l.GoFiles {
 		var text []byte // nil: the parser reads the file
@@ -220,7 +234,41 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	return p, nil
 }
 
+// reaches reports whether path imports, directly or not, a package that a
+// child realm reads from source, or is one; unknown imports count as yes.
+func (r *realm) reaches(path string) bool {
+	if r.reach == nil {
+		r.reach = map[string]bool{}
+	}
+	if v, ok := r.reach[path]; ok {
+		return v
+	}
+	if path == "unsafe" || path == "C" {
+		return false
+	}
+	r.reach[path] = true // cycles and the walk below
+	l, ok := r.exports[path]
+	v := r.fromSource[path] || !ok || l.Export == ""
+	for _, q := range l.Imports {
+		if v {
+			break
+		}
+		v = r.reaches(q)
+	}
+	r.reach[path] = v
+	return v
+}
+
+// exportReads counts export files read (tests).
+var exportReads atomic.Int64
+
 func (r *realm) readExport(path, file string) (*types.Package, error) {
+	exportReads.Add(1)
+	if r.base != nil {
+		// The importer may add objects to packages shared with the base.
+		r.base.mu.Lock()
+		defer r.base.mu.Unlock()
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err

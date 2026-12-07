@@ -60,8 +60,9 @@ func NewShared() *Shared {
 const sharedChecks = 16
 
 type sharedCheck struct {
-	key string
-	c   *checked
+	key  string
+	slot string // realm, package and files with bodies: one entry each
+	c    *checked
 }
 
 func (sh *Shared) check(key string) *checked {
@@ -76,10 +77,13 @@ func (sh *Shared) check(key string) *checked {
 	return nil
 }
 
-func (sh *Shared) keep(key string, c *checked) {
+// keep adds c under key; it replaces the entry of the same slot, an older
+// version of the same files, which no session asks for again.
+func (sh *Shared) keep(key, slot string, c *checked) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	sh.checks = slices.Insert(sh.checks, 0, sharedCheck{key, c})
+	sh.checks = slices.DeleteFunc(sh.checks, func(e sharedCheck) bool { return e.slot == slot })
+	sh.checks = slices.Insert(sh.checks, 0, sharedCheck{key, slot, c})
 	if len(sh.checks) > sharedChecks {
 		sh.checks = sh.checks[:sharedChecks]
 	}
@@ -656,7 +660,7 @@ func (s *server) checkedFor(path string) (*checked, error) {
 			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
 		}
 		c.key = key
-		s.cfg.Shared.keep(skey, c)
+		s.cfg.Shared.keep(skey, fmt.Sprintf("%p\x00%s", r, key), c)
 	}
 	s.cache = slices.Insert(s.cache, 0, c)
 	if len(s.cache) > maxChecked {
