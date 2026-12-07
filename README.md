@@ -121,3 +121,7 @@ starts it when none runs. The daemon stops after 10 minutes without clients.
 
 goplz accepts and ignores the flags that editors pass to gopls, such as
 serve and -mode=stdio. goplz version prints the version.
+
+## License
+
+BSD 3-Clause. See LICENSE.
