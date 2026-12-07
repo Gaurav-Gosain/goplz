@@ -136,6 +136,7 @@ type server struct {
 	cache      []*checked                   // most recent first
 	worker     map[string]map[string][]diag // package ID -> file -> diagnostics
 	wgen       map[string]int               // package ID -> generation of the worker run
+	wdone      map[string]int               // package ID -> generation of the last worker result
 	shown      map[string]bool              // files with diagnostics published
 	timers     map[string]*time.Timer       // package ID -> pending diagnose
 	files      map[string]map[string]bool   // package ID -> its files (for publishing)
@@ -173,7 +174,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	}
 	defer os.RemoveAll(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
-		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
+		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, workerVer: map[string]map[string]int{}}
 	r := newReader(in)
 	for {
@@ -789,6 +790,7 @@ func (s *server) runWorker(metas []*pkgMeta) {
 				continue // a later run is on its way
 			}
 			s.worker[m.ID] = byPkg[m.ID]
+			s.wdone[m.ID] = gens[m.ID]
 			wv := map[string]int{}
 			for _, f := range m.Files {
 				if v, ok := versions[f]; ok {
@@ -842,12 +844,67 @@ func (s *server) diagnoseImporters(path string) {
 	for _, id := range g.byPath[meta.Path] {
 		walk(id)
 	}
+	direct := map[string]bool{}
+	for _, id := range g.byPath[meta.Path] {
+		for _, r := range g.rdeps[id] {
+			direct[r] = true
+		}
+	}
 	s.mu.Unlock()
-	if len(metas) > 0 {
-		s.cfg.Log("checking %d importers of %s", len(metas), meta.Path)
-		s.runWorker(metas)
+	if len(metas) == 0 {
+		return
+	}
+	s.cfg.Log("checking %d importers of %s", len(metas), meta.Path)
+	s.runWorker(metas)
+	// The type errors of the closed direct importers come from the daemon
+	// first: the worker is a new process that loads every export file
+	// before it checks. Its results, with the analyzers, replace these.
+	n := 0
+	for _, m := range metas {
+		if !direct[m.ID] || n == quickImporters {
+			continue
+		}
+		n++
+		s.mu.Lock()
+		if s.anyOpen(m) {
+			s.mu.Unlock()
+			continue // open importers have their live check
+		}
+		gen := s.wgen[m.ID]
+		r := s.getRealm()
+		docs := map[string][]byte{}
+		for p, d := range s.docs {
+			docs[p] = d.text
+		}
+		s.mu.Unlock()
+		c := check(r, m, func(p string) ([]byte, bool) {
+			if t, ok := docs[p]; ok {
+				return t, true
+			}
+			b, err := os.ReadFile(p)
+			return b, err == nil
+		}, nil, true)
+		s.mu.Lock()
+		if s.wgen[m.ID] == gen && s.wdone[m.ID] != gen {
+			byFile := map[string][]diag{}
+			for _, f := range m.Files {
+				byFile[f] = append(byFile[f], c.diags[f]...)
+				for _, d := range s.worker[m.ID][f] {
+					if d.Severity != 0 {
+						byFile[f] = append(byFile[f], d) // analyzers: the file did not change
+					}
+				}
+			}
+			s.worker[m.ID] = byFile
+			s.publishPkg(m, nil)
+		}
+		s.mu.Unlock()
 	}
 }
+
+// quickImporters bounds the direct importers the daemon checks itself after
+// a change of declarations; the worker checks every importer.
+const quickImporters = 8
 
 func (s *server) anyOpen(meta *pkgMeta) bool {
 	return slices.ContainsFunc(meta.Files, func(f string) bool { return s.docs[f] != nil })

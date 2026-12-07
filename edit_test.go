@@ -3,6 +3,7 @@ package golsp
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -54,6 +55,41 @@ func TestSignatureChange(t *testing.T) {
 	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
 		"contentChanges": []any{map[string]any{"text": aOld}}})
 	c.waitDiags(bFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+}
+
+// A closed importer gets the type errors of a signature change from the
+// daemon, before the worker (here held until the end) answers.
+func TestClosedImporterBeforeWorker(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n"
+	aNew := "package a\n\nfunc F() string { return \"x\" }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
+	})
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	c := startServerWith(t, Config{Env: env, Worker: func(req CheckRequest) (CheckResult, error) {
+		<-release
+		return RunCheck(req)
+	}})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile, cFile := filepath.Join(dir, "a", "a.go"), filepath.Join(dir, "c", "c.go")
+	c.call("workspace/symbol", map[string]any{"query": "F"})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	start := time.Now()
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("the closed importer got its diagnostics after %v", d)
+	}
+	once.Do(func() { close(release) })
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
+		"contentChanges": []any{map[string]any{"text": aOld}}})
 	c.waitDiags(cFile, func(ds []map[string]any) bool { return len(ds) == 0 })
 }
 
