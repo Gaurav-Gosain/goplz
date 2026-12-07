@@ -170,7 +170,19 @@ func TestChildRealmSharesBase(t *testing.T) {
 		"a/a.go": aOld,
 		"b/b.go": bSrc,
 	})
-	c := startServer(t, env)
+	sh := NewShared()
+	c := startServerWith(t, Config{Env: env, Shared: sh})
+	// Export reads of this server only: the realms of other tests may still
+	// work in the background.
+	exportReads := func() int64 {
+		sh.mu.Lock()
+		defer sh.mu.Unlock()
+		var n int64
+		for _, r := range sh.realms {
+			n += r.exportReads.Load()
+		}
+		return n
+	}
 	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	aFile, bFile := filepath.Join(dir, "a", "a.go"), filepath.Join(dir, "b", "b.go")
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
@@ -179,13 +191,13 @@ func TestChildRealmSharesBase(t *testing.T) {
 	c.call("textDocument/hover", at)
 	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
 		"contentChanges": []any{map[string]any{"text": aNew}}})
-	before := exportReads.Load()
+	before := exportReads()
 	var locs []location
 	_ = json.Unmarshal(c.call("textDocument/definition", at), &locs)
 	if len(locs) != 1 || uriPath(locs[0].URI) != aFile || locs[0].Range.Start != find(t, aNew, "F", 1, 0) {
 		t.Errorf("definition of a.F after the change: %+v", locs)
 	}
-	if n := exportReads.Load() - before; n != 0 {
+	if n := exportReads() - before; n != 0 {
 		t.Errorf("the child realm read %d export files that the change does not reach", n)
 	}
 }

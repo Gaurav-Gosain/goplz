@@ -52,6 +52,9 @@ type realm struct {
 	root       string          // the workspace root of a shared realm
 	// listed, when set, receives what go list found (the manifest keeps it).
 	listed func(map[string]listed)
+	// exportReads counts the export files read by the realm and its
+	// children (tests).
+	exportReads atomic.Int64
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
@@ -259,12 +262,10 @@ func (r *realm) reaches(path string) bool {
 	return v
 }
 
-// exportReads counts export files read (tests).
-var exportReads atomic.Int64
-
 func (r *realm) readExport(path, file string) (*types.Package, error) {
-	exportReads.Add(1)
+	r.exportReads.Add(1)
 	if r.base != nil {
+		r.base.exportReads.Add(1)
 		// The importer may add objects to packages shared with the base.
 		r.base.mu.Lock()
 		defer r.base.mu.Unlock()
