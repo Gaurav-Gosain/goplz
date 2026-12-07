@@ -503,9 +503,60 @@ func (s *server) baseRealm() *realm {
 	r := sh.realms[k]
 	if r == nil || r.isStale() {
 		r = newRealm(s.cfg.Env, "")
+		if s.wsRoot != "" {
+			r.root = sh.rootOf(s.cfg.Env, s.wsRoot)
+		}
+		s.seedRealm(r)
 		sh.realms[k] = r
 	}
 	return r
+}
+
+// realmsOf returns the shared realms of a workspace root and environment.
+func (sh *Shared) realmsOf(root, env string) []*realm {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	var out []*realm
+	for k, r := range sh.realms {
+		if r.root == root && strings.HasPrefix(k, env+"\x00") && !r.isStale() {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// seedRealm gives a new shared realm the export listing saved in the
+// manifest of the session's root, and saves what go list adds later.
+func (s *server) seedRealm(r *realm) {
+	if s.wsRoot == "" {
+		return
+	}
+	root := s.cfg.Shared.rootOf(s.cfg.Env, s.wsRoot)
+	si := s.index()
+	env := envKey(s.cfg.Env)
+	k := root + "\x00" + env
+	// The graph and manifest of root at the time of the call; nil, nil
+	// while there is none.
+	current := func() (*graph, *manifest) {
+		si.mu.Lock()
+		defer si.mu.Unlock()
+		if e := si.graphs[k]; e != nil && !e.stale && e.man != nil {
+			return e.g, e.man
+		}
+		return nil, nil
+	}
+	// Keys of the files on disk: the shared realm lists without overlay.
+	disk := func(g *graph) *keys { return &keys{g: g, h: si.hasher, env: env, memo: map[string]string{}} }
+	if s.cheapGraph(root, nil) != nil {
+		if g, m := current(); m != nil {
+			maps.Copy(r.exports, m.seedExports(g, disk(g)))
+		}
+	}
+	r.listed = func(ls map[string]listed) {
+		if g, m := current(); m != nil && m.recordExports(g, disk(g), ls) {
+			go m.save()
+		}
+	}
 }
 
 // overlayFile writes a go command overlay of the unsaved documents for

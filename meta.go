@@ -65,6 +65,9 @@ func goCmd(env []string, dir string, args ...string) ([]byte, error) {
 // onList, when set (tests), is called with the directory of each go list command.
 var onList atomic.Pointer[func(dir string)]
 
+// goLists counts go list runs (tests).
+var goLists atomic.Int64
+
 // marmotRoot is the marmot root of the host packages, or "" when none is found.
 func marmotRoot() string {
 	r, err := rootdir.Find()
@@ -76,6 +79,7 @@ func marmotRoot() string {
 
 func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "list" {
+		goLists.Add(1)
 		if f := onList.Load(); f != nil {
 			(*f)(dir)
 		}

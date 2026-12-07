@@ -31,9 +31,18 @@ type manifest struct {
 	Stamps map[string]int64   // module files: size and mtime, -1 when missing
 	Dirs   map[string]manDir  // directories of the workspace modules
 	Files  map[string]manFile // Go files of workspace packages
+	// Exports is the export listing of the shared realm, by import path,
+	// with the content key of the package when it was listed: an entry is
+	// used only while the key holds, so no go list runs at start.
+	Exports map[string]manExport
 }
 
-const manifestFormat = 1
+type manExport struct {
+	Key string
+	L   listed
+}
+
+const manifestFormat = 2
 
 type manPkg struct {
 	Meta    pkgMeta
@@ -145,7 +154,7 @@ func dirNames(dir string) ([]string, []string, error) {
 // newManifest records g with the stamps it depends on.
 func newManifest(g *graph, env string, h *hasher) *manifest {
 	m := &manifest{Format: manifestFormat, Root: g.root, Env: env, Stamps: map[string]int64{},
-		Dirs: map[string]manDir{}, Files: map[string]manFile{}}
+		Dirs: map[string]manDir{}, Files: map[string]manFile{}, Exports: map[string]manExport{}}
 	for _, id := range slices.Sorted(maps.Keys(g.pkgs)) {
 		w := g.pkgs[id]
 		m.Pkgs = append(m.Pkgs, manPkg{Meta: *w.meta, Imports: w.imports, Main: w.main, Ext: w.ext})
@@ -312,4 +321,60 @@ func (m *manifest) headsMatch(dirty map[string][]byte) bool {
 		}
 	}
 	return true
+}
+
+// exportKey is the content key that an export listing of path depends on,
+// or "" when g does not know path.
+func exportKey(g *graph, ks *keys, path string) string {
+	for _, id := range g.byPath[path] {
+		if strings.Contains(id, " [") {
+			continue
+		}
+		ks.mu.Lock()
+		defer ks.mu.Unlock()
+		return ks.of(id)
+	}
+	return ""
+}
+
+// seedExports returns the saved export listings that still hold.
+func (m *manifest) seedExports(g *graph, ks *keys) map[string]listed {
+	m.mu.Lock()
+	ents := maps.Clone(m.Exports)
+	m.mu.Unlock()
+	out := map[string]listed{}
+	for p, e := range ents {
+		if e.L.Export == "" || e.Key == "" || exportKey(g, ks, p) != e.Key {
+			continue
+		}
+		if _, err := os.Stat(e.L.Export); err != nil {
+			continue // the build cache dropped it
+		}
+		out[p] = e.L
+	}
+	return out
+}
+
+// recordExports adds listings to m; it reports whether m changed.
+func (m *manifest) recordExports(g *graph, ks *keys, ls map[string]listed) bool {
+	changed := false
+	for p, l := range ls {
+		if l.Export == "" {
+			continue
+		}
+		k := exportKey(g, ks, p)
+		if k == "" {
+			continue
+		}
+		m.mu.Lock()
+		if e, ok := m.Exports[p]; !ok || e.Key != k || e.L.Export != l.Export {
+			if m.Exports == nil {
+				m.Exports = map[string]manExport{}
+			}
+			m.Exports[p] = manExport{Key: k, L: l}
+			changed = true
+		}
+		m.mu.Unlock()
+	}
+	return changed
 }

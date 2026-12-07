@@ -11,6 +11,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,9 @@ type realm struct {
 	fromSource map[string]bool // import paths
 	src        sourceFunc
 	key        string // the declarations of the unsaved documents it reflects
+	root       string // the workspace root of a shared realm
+	// listed, when set, receives what go list found (the manifest keeps it).
+	listed func(map[string]listed)
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
@@ -142,6 +146,9 @@ func (r *realm) ensure(dir string, paths []string) {
 		if _, ok := r.exports[p]; !ok {
 			r.exports[p] = listed{Error: "not found by go list"}
 		}
+	}
+	if r.listed != nil {
+		r.listed(maps.Clone(r.exports))
 	}
 }
 

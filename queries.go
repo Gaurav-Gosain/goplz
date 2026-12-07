@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,14 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 		// unsaved documents matches it.
 		go func() {
 			nm := newManifest(g, env, si.hasher)
+			// Export listings that realms of this root made before the
+			// manifest existed.
+			for _, r := range s.cfg.Shared.realmsOf(root, env) {
+				r.mu.Lock()
+				ls := maps.Clone(r.exports)
+				r.mu.Unlock()
+				nm.recordExports(g, &keys{g: g, h: si.hasher, env: env, memo: map[string]string{}}, ls)
+			}
 			if err := nm.save(); err != nil {
 				s.cfg.Log("manifest: %v", err)
 			}
