@@ -241,6 +241,21 @@ func (s *server) handle(m *message) {
 		res, err := s.definition(path, p.Position)
 		s.mu.Unlock()
 		s.reply(m, res, err)
+	case "textDocument/typeDefinition":
+		s.mu.Lock()
+		res, err := s.typeDefinition(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/documentHighlight":
+		s.mu.Lock()
+		res, err := s.documentHighlight(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/signatureHelp":
+		s.mu.Lock()
+		res, err := s.signatureHelp(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
 	case "textDocument/formatting":
 		s.mu.Lock()
 		res, err := s.formatting(path)
