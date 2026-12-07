@@ -881,6 +881,8 @@ func (s *server) diagnoseImporters(path string) {
 			docs[p] = d.text
 		}
 		s.mu.Unlock()
+		t0 := time.Now()
+		r.mu.Lock()
 		c := check(r, m, func(p string) ([]byte, bool) {
 			if t, ok := docs[p]; ok {
 				return t, true
@@ -888,6 +890,9 @@ func (s *server) diagnoseImporters(path string) {
 			b, err := os.ReadFile(p)
 			return b, err == nil
 		}, nil, true)
+		r.mu.Unlock()
+		tm := c.timing
+		s.cfg.Log("importer %s in %v: parse %v, go list %v, type check %v, %d errors", m.ID, time.Since(t0), tm.parse, tm.list, tm.check, len(c.diags))
 		s.mu.Lock()
 		if s.wgen[m.ID] == gen && s.wdone[m.ID] != gen {
 			byFile := map[string][]diag{}
