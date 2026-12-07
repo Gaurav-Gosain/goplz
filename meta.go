@@ -9,6 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Gaurav-Gosain/marmot/internal/hostmod"
+	"github.com/Gaurav-Gosain/marmot/internal/rootdir"
 )
 
 // pkgMeta is what the server knows of one package variant from go list.
@@ -38,8 +43,52 @@ type listPkg struct {
 	Error        *struct{ Err string }
 }
 
-// goCmd runs the go command in dir and returns its stdout.
+// goCmd runs the go command in dir and returns its stdout. A go list whose output or
+// error names a missing host package of marmot (web/fetch, in a module that does not
+// require marmot) runs again with the host module, as a build loads it (hostmod).
 func goCmd(env []string, dir string, args ...string) ([]byte, error) {
+	out, err := goCmd1(env, dir, args...)
+	if len(args) > 0 && args[0] == "list" {
+		text := string(out)
+		if err != nil {
+			text += err.Error()
+		}
+		if f := hostmod.Retry(dir, marmotRoot(), env, text); f != "" {
+			return goCmd1(env, dir, append([]string{"list", f}, args[1:]...)...)
+		}
+	}
+	return out, err
+}
+
+// goListRuns counts the go list commands run in each directory (tests).
+var goListRuns sync.Map // dir -> *atomic.Int32
+
+func countList(dir string) {
+	c, _ := goListRuns.LoadOrStore(dir, new(atomic.Int32))
+	c.(*atomic.Int32).Add(1)
+}
+
+// listRuns is the number of go list commands run in dir so far.
+func listRuns(dir string) int32 {
+	if c, ok := goListRuns.Load(dir); ok {
+		return c.(*atomic.Int32).Load()
+	}
+	return 0
+}
+
+// marmotRoot is the marmot root of the host packages, or "" when none is found.
+func marmotRoot() string {
+	r, err := rootdir.Find()
+	if err != nil {
+		return ""
+	}
+	return r
+}
+
+func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
+	if len(args) > 0 && args[0] == "list" {
+		countList(dir)
+	}
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = env
