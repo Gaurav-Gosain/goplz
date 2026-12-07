@@ -45,6 +45,7 @@ type Shared struct {
 	mu     sync.Mutex
 	realms map[string]*realm
 	idx    *sharedIndex
+	std    map[string][]string // standard library import paths by environment
 }
 
 // NewShared returns an empty Shared.
@@ -238,6 +239,22 @@ func (s *server) handle(m *message) {
 	case "textDocument/definition":
 		s.mu.Lock()
 		res, err := s.definition(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/formatting":
+		s.mu.Lock()
+		res, err := s.formatting(path)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/codeAction":
+		var cp struct {
+			Context struct {
+				Only []string `json:"only"`
+			} `json:"context"`
+		}
+		_ = json.Unmarshal(m.Params, &cp)
+		s.mu.Lock()
+		res, err := s.codeActions(p.TextDocument.URI, path, cp.Context.Only)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "workspace/symbol":
