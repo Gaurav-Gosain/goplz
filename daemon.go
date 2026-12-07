@@ -112,6 +112,9 @@ func ServeDaemon(cfg DaemonConfig) error {
 	defer os.Remove(cfg.Socket)
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(256 << 20)
+	if p := os.Getenv("MARMOT_LSP_HEAP"); p != "" {
+		heapOnSignal(p, cfg.Log)
+	}
 	shared := NewShared()
 	var mu sync.Mutex
 	active := 0
