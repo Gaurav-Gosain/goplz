@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/tools/go/types/objectpath"
@@ -23,13 +24,16 @@ import (
 // sharedIndex is the part of Shared that serves queries across packages.
 type sharedIndex struct {
 	mu     sync.Mutex
-	store  *store
+	store  *segStore
 	hasher *hasher
 	graphs map[string]*graphEntry // by root and environment
+	keys   map[*graph]*keys       // content keys, valid for generation gen
+	gen    atomic.Uint64          // changes with every edit, save or file event
 }
 
 type graphEntry struct {
 	g     *graph
+	man   *manifest // nil while it is being written
 	stale bool
 }
 
@@ -46,7 +50,7 @@ func (s *server) graphFor(path string) (*graph, error) {
 		} else {
 			dir = dirOf(path)
 		}
-		root = workspaceRoot(s.cfg.Env, dir)
+		root = s.cfg.Shared.rootOf(s.cfg.Env, dir)
 		s.roots[path] = root
 	}
 	si := s.index()
@@ -57,18 +61,98 @@ func (s *server) graphFor(path string) (*graph, error) {
 	if e != nil && !e.stale {
 		return e.g, nil
 	}
-	g, err := loadGraph(s.cfg.Env, root, s.getRealm().overlay)
+	if g := s.cheapGraph(root); g != nil {
+		return g, nil
+	}
+	env := envKey(s.cfg.Env)
+	overlay := s.getRealm().overlay
+	g, err := loadGraph(s.cfg.Env, root, overlay)
 	if err != nil {
 		return nil, err
 	}
+	ent := &graphEntry{g: g}
 	si.mu.Lock()
-	si.graphs[k] = &graphEntry{g: g}
+	si.graphs[k] = ent
 	si.mu.Unlock()
+	if overlay == "" {
+		// The manifest records the files on disk: only a graph without
+		// unsaved documents matches it.
+		go func() {
+			nm := newManifest(g, env, si.hasher)
+			if err := nm.save(); err != nil {
+				s.cfg.Log("manifest: %v", err)
+			}
+			si.mu.Lock()
+			if si.graphs[k] == ent {
+				ent.man = nm
+			}
+			si.mu.Unlock()
+		}()
+	}
 	return g, nil
+}
+
+// cheapGraph returns the graph of root when it costs no go list: the graph
+// in memory, or one from a manifest whose stamps hold.
+func (s *server) cheapGraph(root string) *graph {
+	si := s.index()
+	env := envKey(s.cfg.Env)
+	k := root + "\x00" + env
+	si.mu.Lock()
+	e := si.graphs[k]
+	si.mu.Unlock()
+	if e != nil && !e.stale {
+		return e.g
+	}
+	var m *manifest
+	if e != nil {
+		m = e.man
+	} else {
+		m = loadManifest(root, env)
+	}
+	if m == nil {
+		return nil
+	}
+	ok, changed := m.valid(si.hasher)
+	if !ok || !m.headsMatch(s.dirtyDocs()) {
+		return nil
+	}
+	g := m.graph()
+	if e != nil && e.man == m {
+		g = e.g
+	}
+	si.mu.Lock()
+	si.graphs[k] = &graphEntry{g: g, man: m}
+	si.mu.Unlock()
+	if changed {
+		go m.save()
+	}
+	return g
+}
+
+// metaFromGraph returns the package variant of g that checks path: the
+// plain package for a file of the package, the test variant for a test
+// file.
+func metaFromGraph(g *graph, path string) *pkgMeta {
+	if g == nil {
+		return nil
+	}
+	test := strings.HasSuffix(path, "_test.go")
+	for _, id := range g.byFile[path] {
+		w := g.pkgs[id]
+		if w == nil || !w.main {
+			continue
+		}
+		if strings.Contains(id, " [") == test {
+			return w.meta
+		}
+	}
+	return nil
 }
 
 func (s *server) staleGraphs() {
 	si := s.index()
+	si.gen.Add(1)
 	si.mu.Lock()
 	for _, e := range si.graphs {
 		e.stale = true
@@ -86,17 +170,47 @@ func (s *server) dirtyDocs() map[string][]byte {
 	return dirty
 }
 
-// indexes returns the indexes of packages, from the store or computed by
-// index workers.
+// reading holds the segment store for a query: mapped segments stay
+// mapped until the returned function runs.
+func (s *server) reading() func() {
+	st := s.index().store
+	st.use.RLock()
+	return func() {
+		st.use.RUnlock()
+		go st.release()
+	}
+}
+
+// keysFor returns the content keys of g's packages for the current files,
+// kept until a document or a file changes.
+func (s *server) keysFor(g *graph) *keys {
+	si := s.index()
+	gen := si.gen.Load()
+	si.mu.Lock()
+	defer si.mu.Unlock()
+	if k := si.keys[g]; k != nil && k.gen == gen {
+		return k
+	}
+	for og, k := range si.keys {
+		if k.gen != gen {
+			delete(si.keys, og)
+		}
+	}
+	k := &keys{g: g, h: si.hasher, env: envKey(s.cfg.Env), overlay: s.dirtyDocs(), memo: map[string]string{}, gen: gen}
+	si.keys[g] = k
+	return k
+}
+
+// indexes returns the segments of packages, from the store or written by
+// index workers. The caller holds reading.
 //
 // With full, every package is checked with its bodies; without it, packages
 // outside the workspace are checked without bodies (types, symbols and
 // declarations only), which is what implementations need.
-func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, error) {
+func (s *server) indexes(g *graph, ids []string, full bool) (map[string]pkgSeg, error) {
 	si := s.index()
-	dirty := s.dirtyDocs()
-	ks := &keys{g: g, h: si.hasher, env: envKey(s.cfg.Env), overlay: dirty, memo: map[string]string{}}
-	out := map[string]*Index{}
+	ks := s.keysFor(g)
+	out := map[string]pkgSeg{}
 	var missing []*pkgMeta
 	declOnly := map[string]bool{}
 	keyOf := map[string]string{}
@@ -105,7 +219,9 @@ func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, 
 		if w == nil {
 			continue
 		}
+		ks.mu.Lock()
 		k := ks.of(id)
+		ks.mu.Unlock()
 		if !w.main {
 			if full {
 				k += "-full"
@@ -114,8 +230,8 @@ func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, 
 			}
 		}
 		keyOf[id] = k
-		if idx, ok := si.store.get(k); ok {
-			out[id] = idx
+		if sg, ok := si.store.get(k); ok {
+			out[id] = pkgSeg{sg, w.meta.Dir}
 			continue
 		}
 		missing = append(missing, w.meta)
@@ -128,7 +244,7 @@ func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, 
 	}
 	start := time.Now()
 	overlays := map[string]string{}
-	for p, b := range dirty {
+	for p, b := range ks.overlay {
 		overlays[p] = string(b)
 	}
 	run := s.cfg.Indexer
@@ -148,21 +264,37 @@ func (s *server) indexes(g *graph, ids []string, full bool) (map[string]*Index, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := run(IndexRequest{Env: s.cfg.Env, Overlays: overlays, Pkgs: part, DeclOnly: declOnly})
+			res, err := run(IndexRequest{Env: s.cfg.Env, Overlays: overlays, Pkgs: part, DeclOnly: declOnly, Store: si.store.dir, Keys: keyOf})
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 			for _, idx := range res {
-				out[idx.Package] = idx
-				if k := keyOf[idx.Package]; k != "" {
-					_ = si.store.put(k, idx)
+				k := keyOf[idx.Package]
+				w := g.pkgs[idx.Package]
+				if k == "" || w == nil {
+					continue
+				}
+				if idx.Stored {
+					if sg, ok := si.store.get(k); ok {
+						out[idx.Package] = pkgSeg{sg, w.meta.Dir}
+						continue
+					}
+					if firstErr == nil {
+						firstErr = fmt.Errorf("the segment of %s is missing after the worker wrote it", idx.Package)
+					}
+					continue
+				}
+				// The worker could not write it: keep it on the heap.
+				if sg, err := si.store.adopt(k, encodeSegment(idx, w.meta.Dir)); err == nil {
+					out[idx.Package] = pkgSeg{sg, w.meta.Dir}
 				}
 			}
 		}()
 	}
 	wg.Wait()
+	go si.store.trim()
 	s.cfg.Log("indexed %d packages in %v", len(missing), time.Since(start))
 	return out, firstErr
 }
@@ -178,22 +310,39 @@ func InProcessIndexer(req IndexRequest) ([]*Index, error) {
 type locBuilder struct {
 	s     *server
 	texts map[string][]byte
-	seen  map[string]bool
+	seen  map[locKey]bool
 	out   []location
 }
 
+type locKey struct {
+	file      string
+	line, col int
+}
+
+// add adds a location in bytes; it reads the file to convert columns.
 func (b *locBuilder) add(file string, line, col, n int) {
-	k := fmt.Sprintf("%s:%d:%d", file, line, col)
-	if b.seen[k] {
-		return
-	}
-	b.seen[k] = true
 	text, ok := b.texts[file]
 	if !ok {
 		text, _ = b.s.source(file)
 		b.texts[file] = text
 	}
-	b.out = append(b.out, location{URI: pathURI(file), Range: rangeOf(text, line, col, line, col+n)})
+	r := rangeOf(text, line, col, line, col+n)
+	b.addU(file, line, r.Start.Character, r.End.Character-r.Start.Character)
+}
+
+// addU adds a location in UTF-16 units, as segments store them.
+func (b *locBuilder) addU(file string, line, ucol, ulen int) {
+	k := locKey{file, line, ucol}
+	if b.seen[k] {
+		return
+	}
+	b.seen[k] = true
+	b.out = append(b.out, location{URI: pathURI(file), Range: lspRange{Start: lspPos{line, ucol}, End: lspPos{line, ucol + ulen}}})
+}
+
+// addRef adds a segment reference.
+func (b *locBuilder) addRef(g pkgSeg, r segRef) {
+	b.addU(g.file(r.F), r.L, r.U, r.UN)
 }
 
 func (b *locBuilder) result() []location {
@@ -211,7 +360,7 @@ func (b *locBuilder) result() []location {
 }
 
 func newLocs(s *server) *locBuilder {
-	return &locBuilder{s: s, texts: map[string][]byte{}, seen: map[string]bool{}, out: []location{}}
+	return &locBuilder{s: s, texts: map[string][]byte{}, seen: map[locKey]bool{}, out: []location{}}
 }
 
 // localRefs adds the references to a local object (or a package name) in
@@ -251,13 +400,15 @@ func mainOnly(g *graph, ids []string) []string {
 
 func (s *server) refsOf(g *graph, keysWanted []string, ids []string, includeDecl bool, b *locBuilder) error {
 	idxs, err := s.indexes(g, ids, true)
-	for _, idx := range idxs {
+	for _, sg := range idxs {
 		for _, k := range keysWanted {
-			for _, r := range idx.Refs[k] {
+			first, n := sg.refs(k)
+			for i := first; i < first+n; i++ {
+				r := sg.ref(i)
 				if r.D && !includeDecl {
 					continue
 				}
-				b.add(idx.Files[r.F], r.L, r.C, r.N)
+				b.addRef(sg, r)
 			}
 		}
 	}
@@ -280,6 +431,7 @@ func (s *server) references(path string, pos lspPos, includeDecl bool) (any, err
 	if err != nil {
 		return nil, err
 	}
+	defer s.reading()()
 	if err := s.refsOf(g, []string{k}, scopeIDs(g, obj), includeDecl, b); err != nil {
 		return nil, fmt.Errorf("references are incomplete: %v", err)
 	}
@@ -331,46 +483,40 @@ func methodsOf(t types.Type) (methodReq, bool) {
 	return m, false
 }
 
-func covers(have []methodRec, want methodReq) bool {
+// covers reports whether the method set of t has every method of want.
+func covers(t segType, want methodReq) bool {
 	if len(want) == 0 {
 		return false
 	}
 	n := 0
-	for _, h := range have {
-		if sig, ok := want[h.Name]; ok && sig == h.Sig {
+	for j := range t.n {
+		name, sig, _ := t.method(j)
+		if w, ok := want[string(name)]; ok && w == string(sig) {
 			n++
 		}
 	}
 	return n == len(want)
 }
 
-func coveredBy(want []methodRec, have methodReq) bool {
-	if len(want) == 0 {
+// coveredBy reports whether every method of the interface t is in have.
+func coveredBy(t segType, have methodReq) bool {
+	if t.n == 0 {
 		return false
 	}
-	for _, w := range want {
-		if sig, ok := have[w.Name]; !ok || sig != w.Sig {
+	for j := range t.n {
+		name, sig, _ := t.method(j)
+		if w, ok := have[string(name)]; !ok || w != string(sig) {
 			return false
 		}
 	}
 	return true
 }
 
-// declOf returns the declaration reference of key in idx.
-func declOf(idx *Index, key string) (ref, bool) {
-	for _, r := range idx.Refs[key] {
-		if r.D {
-			return r, true
-		}
-	}
-	return ref{}, false
-}
-
 // partners finds the types (and methods) on the other side of the
 // implements relation from obj: implementations of an interface, or the
 // interfaces of a concrete type. It returns the object keys of the
 // matching types, or of their methods named like obj when obj is a method.
-func (s *server) partners(g *graph, obj types.Object) ([]string, map[string]*Index, error) {
+func (s *server) partners(g *graph, obj types.Object) ([]string, map[string]pkgSeg, error) {
 	var t types.Type
 	method := ""
 	switch o := obj.(type) {
@@ -410,30 +556,31 @@ func (s *server) partners(g *graph, obj types.Object) ([]string, map[string]*Ind
 	idxs, err := s.indexes(g, ids, false)
 	var out []string
 	seen := map[string]bool{}
-	for _, idx := range idxs {
-		for _, tr := range idx.Types {
-			if tr.Key == self || (tr.Iface && len(tr.Methods) == 0) {
+	for _, sg := range idxs {
+		for i := range sg.n[secTypes] {
+			tr := sg.typ(i)
+			if string(tr.Key) == self || (tr.Iface && tr.n == 0) {
 				continue // the type itself, or an empty interface
 			}
 			ok := false
 			switch {
 			case iface && tr.Iface:
 				// As gopls: interfaces that extend it or that it extends.
-				ok = covers(tr.Methods, want) || coveredBy(tr.Methods, want)
+				ok = covers(tr, want) || coveredBy(tr, want)
 			case iface:
-				ok = covers(tr.Methods, want)
+				ok = covers(tr, want)
 			case tr.Iface:
-				ok = coveredBy(tr.Methods, want)
+				ok = coveredBy(tr, want)
 			}
 			if !ok {
 				continue
 			}
-			k := tr.Key
+			k := string(tr.Key)
 			if method != "" {
 				k = ""
-				for _, m := range tr.Methods {
-					if m.Name == method {
-						k = m.Key
+				for j := range tr.n {
+					if name, _, mk := tr.method(j); string(name) == method {
+						k = string(mk)
 					}
 				}
 			}
@@ -455,12 +602,13 @@ func (s *server) implementation(path string, pos lspPos) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer s.reading()()
 	ks, idxs, err := s.partners(g, obj)
 	b := newLocs(s)
-	for _, idx := range idxs {
+	for _, sg := range idxs {
 		for _, k := range ks {
-			if r, ok := declOf(idx, k); ok {
-				b.add(idx.Files[r.F], r.L, r.C, r.N)
+			if r, ok := sg.decl(k); ok {
+				b.addRef(sg, r)
 			}
 		}
 	}
@@ -519,6 +667,7 @@ func (s *server) rename(path string, pos lspPos, newName string) (any, error) {
 		if !inWS {
 			return nil, fmt.Errorf("cannot rename %s: package %s is not in the workspace", obj.Name(), obj.Pkg().Path())
 		}
+		defer s.reading()()
 		wanted := []string{k}
 		ids := mainOnly(g, scopeIDs(g, obj))
 		if fn, ok := obj.(*types.Func); ok && fn.Type().(*types.Signature).Recv() != nil {

@@ -3,7 +3,6 @@ package golsp
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,18 +30,20 @@ type Index struct {
 	Refs    map[string][]ref
 	Types   []typeRec
 	Syms    []symRec
+	Stored  bool `json:",omitempty"` // the worker wrote the segment; only Package is set
 }
 
 type ref struct {
-	F, L, C, N int  // file index, 0-based line, byte column, length
+	F, L, C, N int  // file index, 0-based line, byte column, byte length
+	U, UN      int  // UTF-16 column and length
 	D          bool // a declaration
 }
 
 type typeRec struct {
-	Key     string // object key of the type name
-	Iface   bool
-	F, L, C int
-	Methods []methodRec // interface methods, or the method set of the pointer type
+	Key        string // object key of the type name
+	Iface      bool
+	F, L, C, U int
+	Methods    []methodRec // interface methods, or the method set of the pointer type
 }
 
 type methodRec struct {
@@ -203,6 +203,59 @@ type IndexRequest struct {
 	// DeclOnly names packages outside the workspace: their indexes keep
 	// types and symbols, from a check without function bodies.
 	DeclOnly map[string]bool
+	// Store is the segment directory and Keys the segment key of each
+	// package: the worker writes the segments itself.
+	Store string
+	Keys  map[string]string
+}
+
+// fillUTF16 sets the UTF-16 columns of idx from the files' text.
+func fillUTF16(idx *Index, src sourceFunc) {
+	lines := make([][][]byte, len(idx.Files))
+	line := func(f, l int) []byte {
+		if f < 0 || f >= len(lines) {
+			return nil
+		}
+		if lines[f] == nil {
+			text, _ := src(idx.Files[f])
+			lines[f] = bytes.Split(text, []byte("\n"))
+		}
+		if l >= 0 && l < len(lines[f]) {
+			return lines[f][l]
+		}
+		return nil
+	}
+	conv := func(f, l, c int) int {
+		ls := line(f, l)
+		if isASCII(ls) {
+			return c
+		}
+		return utf16Col(ls, c)
+	}
+	for _, rs := range idx.Refs {
+		for i := range rs {
+			r := &rs[i]
+			r.U = conv(r.F, r.L, r.C)
+			r.UN = conv(r.F, r.L, r.C+r.N) - r.U
+		}
+	}
+	for i := range idx.Types {
+		t := &idx.Types[i]
+		t.U = conv(t.F, t.L, t.C)
+	}
+	for i := range idx.Syms {
+		s := &idx.Syms[i]
+		s.U = conv(s.F, s.L, s.C)
+	}
+}
+
+func isASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // RunIndex checks each package of req with every body and writes one
@@ -255,6 +308,12 @@ func RunIndex(req IndexRequest, out io.Writer) error {
 				}
 			}
 		}
+		fillUTF16(idx, src)
+		if k := req.Keys[meta.ID]; req.Store != "" && k != "" {
+			if newSegStore(req.Store).put(k, encodeSegment(idx, meta.Dir)) == nil {
+				idx = &Index{Package: idx.Package, Stored: true}
+			}
+		}
 		if err := enc.Encode(idx); err != nil {
 			return err
 		}
@@ -287,6 +346,7 @@ type graph struct {
 	pkgs   map[string]*wsPkg
 	rdeps  map[string][]string
 	byPath map[string][]string // import path -> IDs of its variants
+	byFile map[string][]string // file -> IDs of the variants that check it
 }
 
 // workspaceRoot returns the go.work or go.mod directory of dir.
@@ -378,7 +438,17 @@ func loadGraph(env []string, root, overlay string) (*graph, error) {
 		g.pkgs[m.ID] = w
 		g.byPath[m.Path] = append(g.byPath[m.Path], m.ID)
 	}
+	g.link()
+	return g, nil
+}
+
+// link computes the reverse dependencies and the file index of g.
+func (g *graph) link() {
+	g.byFile = map[string][]string{}
 	for id, w := range g.pkgs {
+		for _, f := range w.meta.Files {
+			g.byFile[f] = append(g.byFile[f], id)
+		}
 		if !w.main {
 			continue
 		}
@@ -386,7 +456,9 @@ func loadGraph(env []string, root, overlay string) (*graph, error) {
 			g.rdeps[imp] = append(g.rdeps[imp], id)
 		}
 	}
-	return g, nil
+	for _, ids := range g.byFile {
+		sort.Strings(ids)
+	}
 }
 
 func must(b []byte, _ error) []byte { return b }
@@ -444,6 +516,15 @@ type fileHash struct {
 	sum   string
 }
 
+// seed records the content hash of a file from a manifest.
+func (h *hasher) seed(path string, mf manFile) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.files[path]; !ok {
+		h.files[path] = fileHash{size: mf.Size, mtime: time.Unix(0, mf.MTime), sum: mf.Sum}
+	}
+}
+
 func (h *hasher) file(path string, overlay map[string][]byte) string {
 	if b, ok := overlay[path]; ok {
 		s := sha256.Sum256(b)
@@ -472,12 +553,14 @@ func (h *hasher) file(path string, overlay map[string][]byte) string {
 }
 
 // indexVersion changes whenever the Index format or its meaning does.
-const indexVersion = "golsp-index-4b"
+const indexVersion = "golsp-index-5"
 
 // keys computes content keys of workspace packages: the index format, the
 // go version and build environment, the package's files, and the keys of
 // its imports (identities for packages outside the workspace).
 type keys struct {
+	mu      sync.Mutex
+	gen     uint64
 	g       *graph
 	h       *hasher
 	env     string
@@ -500,7 +583,13 @@ func (k *keys) of(id string) string {
 	} else {
 		fmt.Fprintf(hw, "go %s\x00", w.meta.GoVersion)
 		for _, f := range w.meta.Files {
-			fmt.Fprintf(hw, "f %s %s\x00", f, k.h.file(f, k.overlay))
+			// Names relative to the package directory: worktrees with the
+			// same files share keys and segments.
+			name := f
+			if r, err := filepath.Rel(w.meta.Dir, f); err == nil && !strings.HasPrefix(r, "..") {
+				name = r
+			}
+			fmt.Fprintf(hw, "f %s %s\x00", name, k.h.file(f, k.overlay))
 		}
 		imps := slices.Clone(w.imports)
 		sort.Strings(imps)
@@ -511,107 +600,4 @@ func (k *keys) of(id string) string {
 	s := hex.EncodeToString(hw.Sum(nil))
 	k.memo[id] = s
 	return s
-}
-
-// ----- the store -----
-
-// store keeps indexes on disk by content key, shared by every daemon of
-// the user, with a byte cap.
-type store struct {
-	dir      string
-	max      int64
-	mu       sync.Mutex
-	lastTrim time.Time
-}
-
-func newStore() *store {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
-	}
-	return &store{dir: filepath.Join(base, "marmot", "lsp", indexVersion), max: 512 << 20}
-}
-
-func (s *store) path(key string) string { return filepath.Join(s.dir, key[:2], key+".json.gz") }
-
-func (s *store) get(key string) (*Index, bool) {
-	f, err := os.Open(s.path(key))
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, false
-	}
-	var idx Index
-	if json.NewDecoder(zr).Decode(&idx) != nil {
-		return nil, false
-	}
-	now := time.Now()
-	_ = os.Chtimes(s.path(key), now, now) // the trim keeps recently used entries
-	return &idx, true
-}
-
-func (s *store) put(key string, idx *Index) error {
-	p := s.path(key)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	var b bytes.Buffer
-	zw := gzip.NewWriter(&b)
-	if err := json.NewEncoder(zw).Encode(idx); err != nil {
-		return err
-	}
-	zw.Close()
-	tmp := fmt.Sprintf("%s.%d.tmp", p, os.Getpid())
-	if err := os.WriteFile(tmp, b.Bytes(), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		return err
-	}
-	s.trim()
-	return nil
-}
-
-// trim removes the least recently used entries while the store is over its
-// cap, at most once a minute.
-func (s *store) trim() {
-	s.mu.Lock()
-	if time.Since(s.lastTrim) < time.Minute {
-		s.mu.Unlock()
-		return
-	}
-	s.lastTrim = time.Now()
-	s.mu.Unlock()
-	type ent struct {
-		path string
-		size int64
-		mt   time.Time
-	}
-	var ents []ent
-	var total int64
-	_ = filepath.WalkDir(s.dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if fi, err := d.Info(); err == nil {
-			ents = append(ents, ent{p, fi.Size(), fi.ModTime()})
-			total += fi.Size()
-		}
-		return nil
-	})
-	if total <= s.max {
-		return
-	}
-	sort.Slice(ents, func(i, j int) bool { return ents[i].mt.Before(ents[j].mt) })
-	for _, e := range ents {
-		if total <= s.max*3/4 {
-			break
-		}
-		if os.Remove(e.path) == nil {
-			total -= e.size
-		}
-	}
 }

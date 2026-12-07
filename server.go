@@ -42,6 +42,8 @@ type Config struct {
 // Shared is what the sessions of one process share: realms of imported
 // packages, by environment, for sessions without unsaved documents.
 type Shared struct {
+	rootMu sync.Mutex
+	roots  map[string]string // directory -> workspace root, by environment
 	mu     sync.Mutex
 	realms map[string]*realm
 	idx    *sharedIndex
@@ -50,7 +52,26 @@ type Shared struct {
 
 // NewShared returns an empty Shared.
 func NewShared() *Shared {
-	return &Shared{realms: map[string]*realm{}, idx: &sharedIndex{store: newStore(), hasher: &hasher{files: map[string]fileHash{}}, graphs: map[string]*graphEntry{}}}
+	return &Shared{realms: map[string]*realm{}, idx: &sharedIndex{store: newSegStore(""), hasher: &hasher{files: map[string]fileHash{}}, graphs: map[string]*graphEntry{}, keys: map[*graph]*keys{}}}
+}
+
+// rootOf returns the workspace root of dir, cached.
+func (sh *Shared) rootOf(env []string, dir string) string {
+	k := envKey(env) + "\x00" + dir
+	sh.rootMu.Lock()
+	r, ok := sh.roots[k]
+	sh.rootMu.Unlock()
+	if ok {
+		return r
+	}
+	r = workspaceRoot(env, dir)
+	sh.rootMu.Lock()
+	if sh.roots == nil {
+		sh.roots = map[string]string{}
+	}
+	sh.roots[k] = r
+	sh.rootMu.Unlock()
+	return r
 }
 
 func envKey(env []string) string {
@@ -331,6 +352,7 @@ func (s *server) handle(m *message) {
 // staleFor drops what an edit of path invalidates: checked packages that
 // contain it, and the realm if its package was imported from export data.
 func (s *server) staleFor(path string) {
+	s.index().gen.Add(1)
 	s.cache = slices.DeleteFunc(s.cache, func(c *checked) bool { return slices.Contains(c.meta.Files, path) })
 	if meta := s.metas[path]; meta != nil && s.realm != nil && s.realm.hasRead(meta.Path) {
 		s.dropRealm()
@@ -405,10 +427,22 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 	if m := s.metas[path]; m != nil {
 		return m, nil
 	}
-	ov := s.getRealm().overlay
-	m, err := pkgFor(s.cfg.Env, path, ov)
-	if err != nil {
-		return nil, err
+	var m *pkgMeta
+	if s.cfg.Shared != nil {
+		// From the workspace graph when it costs no go list.
+		root := s.roots[path]
+		if root == "" {
+			root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+		}
+		if m = metaFromGraph(s.cheapGraph(root), path); m != nil {
+			s.roots[path] = root
+		}
+	}
+	if m == nil {
+		var err error
+		if m, err = pkgFor(s.cfg.Env, path, s.getRealm().overlay); err != nil {
+			return nil, err
+		}
 	}
 	for _, f := range m.Files {
 		if strings.HasSuffix(f, "_test.go") == strings.HasSuffix(path, "_test.go") || !strings.HasSuffix(f, "_test.go") {

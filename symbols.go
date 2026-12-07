@@ -161,7 +161,7 @@ func exprString(fset *token.FileSet, text []byte, e ast.Node) string {
 type symRec struct {
 	Name, Container string
 	Kind            int
-	F, L, C         int
+	F, L, C, U      int
 }
 
 type symInfo struct {
@@ -269,37 +269,34 @@ func (s *server) workspaceSymbols(query string) (any, error) {
 	if g == nil {
 		return []symInfo{}, nil
 	}
+	defer s.reading()()
 	idxs, err := s.indexes(g, g.mainIDs(), true)
 	type hit struct {
 		score int
 		sym   symInfo
 	}
 	var hits []hit
-	seen := map[string]bool{}
-	texts := map[string][]byte{}
-	for _, idx := range idxs {
-		for _, r := range idx.Syms {
-			sc := fuzzyScore(query, r.Name)
+	seen := map[locKey]bool{}
+	for _, sg := range idxs {
+		for i := range sg.n[secSyms] {
+			r := sg.sym(i)
+			name := string(r.Name)
+			sc := fuzzyScore(query, name)
 			if sc == 0 {
 				// Also match the qualified name, as gopls does with
 				// "pkg.Name" queries.
-				if sc = fuzzyScore(query, lastSeg(r.Container)+"."+r.Name); sc == 0 {
+				if sc = fuzzyScore(query, lastSeg(string(r.Container))+"."+name); sc == 0 {
 					continue
 				}
 			}
-			file := idx.Files[r.F]
-			k := file + ":" + itoa2(r.L) + ":" + itoa2(r.C)
+			file := sg.file(r.F)
+			k := locKey{file, r.L, r.U}
 			if seen[k] {
 				continue
 			}
 			seen[k] = true
-			text, ok := texts[file]
-			if !ok {
-				text, _ = s.source(file)
-				texts[file] = text
-			}
-			hits = append(hits, hit{sc, symInfo{Name: r.Name, Kind: r.Kind, ContainerName: r.Container,
-				Location: location{URI: pathURI(file), Range: rangeOf(text, r.L, r.C, r.L, r.C+len(r.Name))}}})
+			hits = append(hits, hit{sc, symInfo{Name: name, Kind: r.Kind, ContainerName: string(r.Container),
+				Location: location{URI: pathURI(file), Range: lspRange{Start: lspPos{r.L, r.U}, End: lspPos{r.L, r.U + utf16Len(name)}}}}})
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {

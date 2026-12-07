@@ -26,6 +26,10 @@ type client struct {
 
 func startServer(t *testing.T, env []string) *client {
 	t.Helper()
+	if !strings.HasPrefix(os.Getenv("XDG_CACHE_HOME"), os.TempDir()) {
+		// Segments and manifests go to the test's own cache.
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	}
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
 	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100)}
