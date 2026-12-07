@@ -276,6 +276,7 @@ func TestHostPackages(t *testing.T) {
 	env := testEnv(t)
 	root, _ := filepath.Abs("../..")
 	t.Setenv("MARMOT_ROOT", root)
+	listRuns := countLists(t)
 	for _, c := range []struct {
 		name, src string
 		lists     int32
@@ -313,5 +314,23 @@ func TestHostPackages(t *testing.T) {
 		if c.name == "fetch" && !strings.Contains(string(out), "github.com/Gaurav-Gosain/marmot/web/fetch ") {
 			t.Errorf("fetch: web/fetch not listed:\n%s", out)
 		}
+	}
+}
+
+// countLists counts the go list commands per directory until the test ends.
+func countLists(t *testing.T) func(dir string) int32 {
+	var mu sync.Mutex
+	n := map[string]int32{}
+	f := func(dir string) {
+		mu.Lock()
+		n[dir]++
+		mu.Unlock()
+	}
+	onList.Store(&f)
+	t.Cleanup(func() { onList.Store(nil) })
+	return func(dir string) int32 {
+		mu.Lock()
+		defer mu.Unlock()
+		return n[dir]
 	}
 }
