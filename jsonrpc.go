@@ -1,9 +1,9 @@
-// Package golsp is a light language server for Go. It keeps typed syntax
+// Package goplz is a light language server for Go. It keeps typed syntax
 // only for the files a client has open: the package of an open file is type
 // checked with function bodies in its open files and declarations elsewhere,
 // against its imports' export data. Whole-package checks run in a worker
 // process, so their memory goes back to the system when they end.
-package golsp
+package goplz
 
 import (
 	"bufio"

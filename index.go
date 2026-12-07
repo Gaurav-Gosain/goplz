@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"bufio"
@@ -261,7 +261,7 @@ func isASCII(b []byte) bool {
 // RunIndex checks each package of req with every body and writes one
 // JSON Index per line to out.
 func RunIndex(req IndexRequest, out io.Writer) error {
-	tmp, err := os.MkdirTemp("", "marmot-lsp-index-")
+	tmp, err := os.MkdirTemp("", "goplz-index-")
 	if err != nil {
 		return err
 	}
@@ -553,7 +553,7 @@ func (h *hasher) file(path string, overlay map[string][]byte) string {
 }
 
 // indexVersion changes whenever the Index format or its meaning does.
-const indexVersion = "golsp-index-5"
+const indexVersion = "goplz-index-5"
 
 // keys computes content keys of workspace packages: the index format, the
 // go version and build environment, the package's files, and the keys of

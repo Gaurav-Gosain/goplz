@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"bytes"
@@ -56,7 +56,7 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 	} else {
 		// Without a listing: go list with an overlay of the unsaved documents.
-		tmp, err := os.MkdirTemp("", "marmot-lsp-check-")
+		tmp, err := os.MkdirTemp("", "goplz-check-")
 		if err != nil {
 			return CheckResult{}, err
 		}

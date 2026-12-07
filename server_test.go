@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"encoding/json"
@@ -287,49 +287,50 @@ func TestDiagnosticsDefinitionHover(t *testing.T) {
 	c.waitDiags(bFile, func(ds []map[string]any) bool { return len(ds) == 0 })
 }
 
-// A module that does not require marmot and imports web/fetch lists clean: go list runs
-// again with the host module (hostmod). A module that imports no host package lists once.
-func TestHostPackages(t *testing.T) {
+// ListRetry: a go list whose output names a package the module does not
+// require runs once more with the flag the hook returns (here a -modfile that
+// requires and replaces the missing module). A module that needs nothing lists once.
+func TestListRetry(t *testing.T) {
 	env := testEnv(t)
-	root, _ := filepath.Abs("../..")
-	t.Setenv("MARMOT_ROOT", root)
+	extra := writeTree(t, map[string]string{
+		"go.mod":   "module example.com/extra\n\ngo 1.24\n",
+		"extra.go": "package extra\n\nconst N = 1\n",
+	})
+	ListRetry = func(dir string, env []string, text string) string {
+		if !strings.Contains(text, "example.com/extra") {
+			return ""
+		}
+		alt := filepath.Join(t.TempDir(), "go.mod")
+		mod := "module example.com/uses\n\ngo 1.24\n\nrequire example.com/extra v0.0.0\n\nreplace example.com/extra => " + extra + "\n"
+		if err := os.WriteFile(alt, []byte(mod), 0o644); err != nil {
+			t.Error(err)
+			return ""
+		}
+		return "-modfile=" + alt
+	}
+	t.Cleanup(func() { ListRetry = nil })
 	listRuns := countLists(t)
 	for _, c := range []struct {
 		name, src string
 		lists     int32
 	}{
 		{"plain", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(1) }\n", 1},
-		{"fetch", "package main\n\nimport (\n\t\"net/http\"\n\n\t_ \"github.com/Gaurav-Gosain/marmot/web/fetch\"\n)\n\nfunc main() { _ = http.MethodGet }\n", 2},
+		{"uses", "package main\n\nimport \"example.com/extra\"\n\nfunc main() { _ = extra.N }\n", 2},
 	} {
 		dir := writeTree(t, map[string]string{
 			"go.mod":  "module example.com/" + c.name + "\n\ngo 1.24\n",
 			"main.go": c.src,
 		})
 		n := listRuns(dir)
-		pkgs, err := listDir(env, dir, false, "")
-		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		// the package alone (no -deps): go list does not resolve its imports, so it lists once
-		if got := listRuns(dir) - n; got != 1 {
-			t.Errorf("%s: %d go list runs, want 1", c.name, got)
-		}
-		for _, p := range pkgs {
-			if p.Error != nil {
-				t.Errorf("%s: %s: %s", c.name, p.ImportPath, p.Error.Err)
-			}
-		}
-		// the export data of its imports: web/fetch too
-		n = listRuns(dir)
 		out, err := goCmd(env, dir, "list", "-e", "-export", "-deps", "-f", "{{.ImportPath}} {{if .Error}}ERROR {{.Error.Err}}{{end}}", ".")
 		if err != nil || strings.Contains(string(out), "ERROR") {
 			t.Errorf("%s: go list -export: %v\n%s", c.name, err, out)
 		}
 		if got := listRuns(dir) - n; got != c.lists {
-			t.Errorf("%s: go list -export: %d runs, want %d", c.name, got, c.lists)
+			t.Errorf("%s: %d go list runs, want %d", c.name, got, c.lists)
 		}
-		if c.name == "fetch" && !strings.Contains(string(out), "github.com/Gaurav-Gosain/marmot/web/fetch ") {
-			t.Errorf("fetch: web/fetch not listed:\n%s", out)
+		if c.name == "uses" && !strings.Contains(string(out), "example.com/extra ") {
+			t.Errorf("uses: example.com/extra not listed:\n%s", out)
 		}
 	}
 }

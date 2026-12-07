@@ -1,6 +1,6 @@
 //go:build unix
 
-package golsp
+package goplz
 
 import (
 	"os"

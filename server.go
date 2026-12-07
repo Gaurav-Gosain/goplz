@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"crypto/sha256"
@@ -27,7 +27,7 @@ type Config struct {
 	// Log, if set, gets one line per event worth a trace.
 	Log func(format string, args ...any)
 	// Worker runs a whole-package check. Nil runs it in this process
-	// (tests); the marmot command runs it in a child process.
+	// (tests); the goplz command runs it in a child process.
 	Worker func(CheckRequest) (CheckResult, error)
 	// NoMemoryLimit leaves the garbage collector settings alone (tests and
 	// the daemon, which sets them once).
@@ -35,7 +35,7 @@ type Config struct {
 	// Shared, if set, holds state that sessions of one daemon share.
 	Shared *Shared
 	// Indexer computes package indexes. Nil runs it in this process
-	// (tests); the marmot command runs it in child processes.
+	// (tests); the goplz command runs it in child processes.
 	Indexer func(IndexRequest) ([]*Index, error)
 }
 
@@ -172,7 +172,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		debug.SetGCPercent(50)
 		debug.SetMemoryLimit(256 << 20)
 	}
-	tmp, err := os.MkdirTemp("", "marmot-lsp-")
+	tmp, err := os.MkdirTemp("", "goplz-")
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func (s *server) handle(m *message) {
 				"workspaceSymbolProvider": true,
 				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
 			},
-			"serverInfo": map[string]any{"name": "marmot-golsp"},
+			"serverInfo": map[string]any{"name": "goplz"},
 		}, nil)
 	case "initialized", "$/cancelRequest", "workspace/didChangeConfiguration", "$/setTrace":
 	case "shutdown":

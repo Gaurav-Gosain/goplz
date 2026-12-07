@@ -1,6 +1,6 @@
 //go:build unix
 
-package golsp
+package goplz
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 )
 
 // heapOnSignal writes a heap profile to path.N on each SIGUSR1, for the
-// memory gates (MARMOT_LSP_HEAP).
+// memory gates (GOPLZ_HEAP).
 func heapOnSignal(path string, logf func(string, ...any)) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGUSR1)

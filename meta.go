@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"bytes"
@@ -10,9 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-
-	"github.com/Gaurav-Gosain/marmot/internal/hostmod"
-	"github.com/Gaurav-Gosain/marmot/internal/rootdir"
 )
 
 // pkgMeta is what the server knows of one package variant from go list.
@@ -42,40 +39,34 @@ type listPkg struct {
 	Error        *struct{ Err string }
 }
 
-// goCmd runs the go command in dir and returns its stdout. A go list whose output or
-// error names a missing host package of marmot (web/fetch, in a module that does not
-// require marmot) runs again with the host module, as a build loads it (hostmod).
+// goCmd runs the go command in dir and returns its stdout. When ListRetry is
+// set, a go list runs once more with the flag it returns.
 func goCmd(env []string, dir string, args ...string) ([]byte, error) {
 	out, err := goCmd1(env, dir, args...)
-	if len(args) > 0 && args[0] == "list" {
+	if len(args) > 0 && args[0] == "list" && ListRetry != nil {
 		text := string(out)
 		if err != nil {
 			text += err.Error()
 		}
-		if !hostmod.Missing(text) {
-			return out, err // lists once, as before
-		}
-		if f := hostmod.Retry(dir, marmotRoot(), env, text); f != "" {
+		if f := ListRetry(dir, env, text); f != "" {
 			return goCmd1(env, dir, append([]string{"list", f}, args[1:]...)...)
 		}
 	}
 	return out, err
 }
 
+// ListRetry, when set, is called after each go list with its directory, its
+// environment and its output plus error. A non-empty result is a flag (for
+// example -modfile=PATH) with which the go list runs once more. A program
+// that embeds goplz uses it to give go list packages that the module does not
+// require; goplz itself leaves it nil. Set it before the server starts.
+var ListRetry func(dir string, env []string, text string) string
+
 // onList, when set (tests), is called with the directory of each go list command.
 var onList atomic.Pointer[func(dir string)]
 
 // goLists counts go list runs (tests).
 var goLists atomic.Int64
-
-// marmotRoot is the marmot root of the host packages, or "" when none is found.
-func marmotRoot() string {
-	r, err := rootdir.Find()
-	if err != nil {
-		return ""
-	}
-	return r
-}
 
 func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "list" {

@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"crypto/sha256"
@@ -68,7 +68,7 @@ func manifestPath(root, env string) string {
 		base = os.TempDir()
 	}
 	h := sha256.Sum256([]byte(root + "\x00" + env))
-	return filepath.Join(base, "marmot", "lsp", fmt.Sprintf("manifest-%d", manifestFormat), hex.EncodeToString(h[:16])+".json")
+	return filepath.Join(base, "goplz", fmt.Sprintf("manifest-%d", manifestFormat), hex.EncodeToString(h[:16])+".json")
 }
 
 // goBinary returns the go command the server runs, with links resolved.

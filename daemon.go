@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"bufio"
@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// The daemon serves every client of one user and one marmot binary. A
+// The daemon serves every client of one user and one goplz binary. A
 // client connects to its unix socket and sends one handshake line, then
 // speaks LSP. The handshake is a JSON object; fields that a daemon does not
 // know are ignored, so forwarders and daemons of other versions still talk.
@@ -37,7 +37,7 @@ func SocketDir() (string, error) {
 	if base == "" {
 		base = os.TempDir()
 	}
-	dir := filepath.Join(base, fmt.Sprintf("marmot-lsp-%d", os.Getuid()))
+	dir := filepath.Join(base, fmt.Sprintf("goplz-%d", os.Getuid()))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -112,7 +112,7 @@ func ServeDaemon(cfg DaemonConfig) error {
 	defer os.Remove(cfg.Socket)
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(256 << 20)
-	if p := os.Getenv("MARMOT_LSP_HEAP"); p != "" {
+	if p := os.Getenv("GOPLZ_HEAP"); p != "" {
 		heapOnSignal(p, cfg.Log)
 	}
 	shared := NewShared()

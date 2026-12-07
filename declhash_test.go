@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import "testing"
 

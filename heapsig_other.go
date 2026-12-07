@@ -1,5 +1,5 @@
 //go:build !unix
 
-package golsp
+package goplz
 
 func heapOnSignal(path string, logf func(string, ...any)) {}

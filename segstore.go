@@ -1,4 +1,4 @@
-package golsp
+package goplz
 
 import (
 	"crypto/rand"
@@ -51,7 +51,7 @@ func newSegStore(dir string) *segStore {
 		if err != nil {
 			base = os.TempDir()
 		}
-		dir = filepath.Join(base, "marmot", "lsp", fmt.Sprintf("seg-%d", segFormat))
+		dir = filepath.Join(base, "goplz", fmt.Sprintf("seg-%d", segFormat))
 	}
 	return &segStore{dir: dir, max: 512 << 20, maps: map[string]*mapped{}}
 }
