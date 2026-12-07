@@ -11,6 +11,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -425,10 +426,28 @@ func declHash(path string, text []byte) string {
 			if a < last || b > len(text) {
 				continue
 			}
-			h.Write(text[last:a])
+			hashTokens(h, text[last:a])
 			last = b
 		}
-		h.Write(text[last:])
+		hashTokens(h, text[last:])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// hashTokens hashes the tokens of src without comments and positions, so a
+// comment or a blank line is not a change of declarations.
+func hashTokens(h io.Writer, src []byte) {
+	fset := token.NewFileSet()
+	var sc scanner.Scanner
+	sc.Init(fset.AddFile("", -1, len(src)), src, nil, 0)
+	for {
+		_, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return
+		}
+		if tok == token.SEMICOLON {
+			lit = ""
+		}
+		fmt.Fprintf(h, "%d %s\x00", tok, lit)
+	}
 }
