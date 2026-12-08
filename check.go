@@ -275,7 +275,9 @@ func (r *realm) readExport(path, file string) (*types.Package, error) {
 		return nil, err
 	}
 	defer f.Close()
-	rd, err := gcexportdata.NewReader(f)
+	// go list -export before Go 1.28 writes export data inside an archive,
+	// which only NewReader unwraps.
+	rd, err := gcexportdata.NewReader(f) //lint:ignore SA1019 needed for Go 1.27 export files
 	if err != nil {
 		return nil, err
 	}

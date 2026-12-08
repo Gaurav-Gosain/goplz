@@ -146,7 +146,6 @@ type server struct {
 	files      map[string]map[string]bool   // package ID -> its files (for publishing)
 	parsed     map[string]*ast.File         // declaration files parsed for hover (small cache)
 	pfset      *token.FileSet
-	closed     bool
 	gorootDir  string
 	roots      map[string]string         // file -> workspace root
 	wsRoot     string                    // the client's root folder
