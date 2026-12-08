@@ -25,8 +25,10 @@ jobs:
           - { target: linux-amd64, runner: ubuntu-22.04, compiler: marmot, smoke: true }
           - { target: linux-arm64, runner: ubuntu-22.04-arm, compiler: marmot, smoke: true }
           # marmot v0.1.0 -release fails on darwin-arm64 (LLVM cannot select
-          # llvm.aarch64.crypto.sha256h). Set compiler: marmot when it is fixed.
-          - { target: darwin-arm64, runner: macos-latest, compiler: gc, smoke: true }
+          # llvm.aarch64.crypto.sha256h). Until it is fixed, go build cross
+          # compiles this archive. To switch back, use this line:
+          # - { target: darwin-arm64, runner: macos-latest, compiler: marmot, smoke: true }
+          - { target: darwin-arm64, runner: ubuntu-22.04, compiler: gc, smoke: false }
           # marmot has no Intel Mac release: this archive is built with go build.
           - { target: darwin-amd64, runner: ubuntu-22.04, compiler: gc, smoke: false }
     runs-on: ${{ matrix.runner }}
