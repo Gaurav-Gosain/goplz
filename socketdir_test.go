@@ -1,6 +1,7 @@
 package goplz
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,15 @@ func TestSocketDirLongPath(t *testing.T) {
 	if n := len(filepath.Join(dir, "lsp-0123456789abcdef.sock")); n > maxSocketPath {
 		t.Errorf("socket path is %d bytes", n)
 	}
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	if dir, _ := SocketDir(); strings.HasPrefix(dir, "/tmp/goplz-") && !strings.HasPrefix(os.Getenv("XDG_RUNTIME_DIR"), "/tmp") {
-		t.Errorf("short runtime dir not used: %s", dir)
+	// A runtime directory that fits stays; TMPDIR itself may be too long.
+	short := t.TempDir()
+	want := filepath.Join(short, fmt.Sprintf("goplz-%d", os.Getuid()))
+	if len(want)+len("/lsp-0123456789abcdef.sock") > maxSocketPath {
+		short = "/tmp"
+		want = filepath.Join("/tmp", fmt.Sprintf("goplz-%d", os.Getuid()))
+	}
+	t.Setenv("XDG_RUNTIME_DIR", short)
+	if dir, _ := SocketDir(); dir != want {
+		t.Errorf("socket dir %s, want %s", dir, want)
 	}
 }
