@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -344,6 +345,9 @@ type compItem struct {
 		Range   lspRange `json:"range"`
 		NewText string   `json:"newText"`
 	} `json:"textEdit,omitempty"`
+	// AdditionalTextEdits add the import of a package the file does not
+	// import yet.
+	AdditionalTextEdits []textEdit `json:"additionalTextEdits,omitempty"`
 }
 
 // LSP completion item kinds.
@@ -434,8 +438,12 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			}
 		}
 	}
+	var importPath string // the package of an unimported X in X.Sel
 	if sel != nil {
 		cands = members(c, sel.X, p)
+		if x, ok := sel.X.(*ast.Ident); ok && len(cands) == 0 && unresolved(c, pathNodes, x, p) {
+			importPath, cands = s.unimportedMembers(path, x.Name)
+		}
 	} else {
 		cands = inScope(c, pathNodes, p)
 	}
@@ -478,9 +486,133 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			Range   lspRange `json:"range"`
 			NewText string   `json:"newText"`
 		}{repl, x.obj.Name()}
+		if importPath != "" {
+			if it.AdditionalTextEdits = importEdits(path, text, importPath, ""); it.AdditionalTextEdits == nil {
+				continue
+			}
+			it.Detail += " (from " + strconv.Quote(importPath) + ")"
+		}
 		items = append(items, it)
 	}
+	if sel == nil && prefix != "" {
+		// Packages the file does not import yet, after the names in scope.
+		items = append(items, s.unimportedPackages(c, af, pathNodes, path, text, prefix, repl, p, len(items))...)
+	}
 	return map[string]any{"isIncomplete": len(sc) > 100, "items": items}, nil
+}
+
+// unresolved reports whether x names nothing at p: an unimported package.
+func unresolved(c *checked, path []ast.Node, x *ast.Ident, p token.Pos) bool {
+	if c.info.Uses[x] != nil || c.info.Defs[x] != nil {
+		return false
+	}
+	for _, o := range inScope(c, path, p) {
+		if o != nil && o.Name() == x.Name {
+			return false
+		}
+	}
+	return true
+}
+
+// unimportedMembers returns the exported members of the best package named
+// name that the realm has listed already: completion runs no go list.
+func (s *server) unimportedMembers(file, name string) (string, []types.Object) {
+	meta, err := s.metaFor(file)
+	if err != nil {
+		return "", nil
+	}
+	for _, p := range s.importCandidates(file, name, false) {
+		r := s.getRealm()
+		r.mu.Lock()
+		var pkg *types.Package
+		if r.listedPath(p) {
+			pkg, _ = r.load(meta.Dir, p, map[string]bool{})
+		}
+		r.mu.Unlock()
+		if pkg == nil {
+			continue
+		}
+		var out []types.Object
+		for _, n := range pkg.Scope().Names() {
+			if o := pkg.Scope().Lookup(n); o.Exported() {
+				out = append(out, o)
+			}
+		}
+		return p, out
+	}
+	return "", nil
+}
+
+// maxUnimported bounds the completions of packages the file does not import.
+const maxUnimported = 20
+
+// unimportedPackages completes prefix with the names of packages that the
+// file does not import: the standard library and the packages of the
+// workspace graph. Each item adds the import.
+func (s *server) unimportedPackages(c *checked, af *ast.File, nodes []ast.Node, path string, text []byte, prefix string, repl lspRange, p token.Pos, n int) []compItem {
+	taken := map[string]bool{}
+	for _, o := range inScope(c, nodes, p) {
+		if o != nil {
+			taken[o.Name()] = true
+		}
+	}
+	imported := map[string]bool{}
+	for _, spec := range af.Imports {
+		if q, err := strconv.Unquote(spec.Path.Value); err == nil {
+			imported[q] = true
+		}
+	}
+	type cand struct {
+		name, path string
+		score      int
+	}
+	var cs []cand
+	seen := map[string]bool{}
+	consider := func(ip, name string) {
+		if seen[ip] || imported[ip] || taken[name] || name == "main" || name == "" || strings.HasSuffix(name, "_test") {
+			return
+		}
+		seen[ip] = true
+		if f := fuzzyScore(prefix, name); f > 0 && strings.HasPrefix(strings.ToLower(name), strings.ToLower(prefix[:1])) {
+			cs = append(cs, cand{name, ip, f})
+		}
+	}
+	for _, ip := range s.stdPackages() {
+		consider(ip, pathName(ip))
+	}
+	if g := s.peekGraph(path); g != nil {
+		for _, w := range g.pkgs {
+			if m := w.meta; !isStdPath(m.Path) && !strings.HasSuffix(m.ID, ".test") && m.ID == m.Path && importable(m.Path, path, g) && m.Path != c.pkg.Path() {
+				consider(m.Path, m.Name)
+			}
+		}
+	}
+	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].score != cs[j].score {
+			return cs[i].score > cs[j].score
+		}
+		if len(cs[i].path) != len(cs[j].path) {
+			return len(cs[i].path) < len(cs[j].path)
+		}
+		return cs[i].path < cs[j].path
+	})
+	var out []compItem
+	for _, x := range cs {
+		if len(out) == maxUnimported || n+len(out) >= 100 {
+			break
+		}
+		es := importEdits(path, text, x.path, "")
+		if es == nil {
+			continue
+		}
+		it := compItem{Label: x.name, Kind: ckModule, Detail: strconv.Quote(x.path), SortText: itoa5(n + len(out)), AdditionalTextEdits: es}
+		it.TextEdit = &struct {
+			Range   lspRange `json:"range"`
+			NewText string   `json:"newText"`
+		}{repl, x.name}
+		out = append(out, it)
+	}
+	return out
 }
 
 func itoa5(i int) string {

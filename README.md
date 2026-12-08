@@ -39,14 +39,14 @@ the index was still building.
 - Hover, definition, type definition, references, implementation, document
   highlight and signature help.
 - Document symbols and fuzzy workspace symbols.
-- Completion of names in scope, members and imported packages.
+- Completion of names in scope, members, imported packages and packages that
+  are not imported yet (the completion adds the import).
 - Formatting (gofmt) and organize imports.
 - Code actions: add a missing import, remove an unused import, fill a struct
   literal, and the suggested fixes of the analyzers.
 - Rename of objects declared in the workspace.
 
-Not yet supported: completion of packages that are not imported,
-workspace-wide diagnostics, go.mod and go.work files, inlay
+Not yet supported: workspace-wide diagnostics, go.mod and go.work files, inlay
 hints, semantic tokens, call and type hierarchy, and Windows.
 
 ## Install

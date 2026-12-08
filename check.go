@@ -267,6 +267,21 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	return p, nil
 }
 
+// listedPath reports whether the realm, or its base, has listed path:
+// loading it then runs no go list.
+func (r *realm) listedPath(path string) bool {
+	if _, ok := r.exports[path]; ok {
+		return true
+	}
+	if r.base != nil {
+		r.base.mu.Lock()
+		defer r.base.mu.Unlock()
+		_, ok := r.base.exports[path]
+		return ok
+	}
+	return false
+}
+
 // reaches reports whether path imports, directly or not, a package that a
 // child realm reads from source, or is one; unknown imports count as yes.
 func (r *realm) reaches(path string) bool {
