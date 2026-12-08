@@ -326,6 +326,7 @@ func (s *server) handle(m *message) {
 				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
 				"codeActionProvider":      map[string]any{"codeActionKinds": codeActionKinds},
 				"inlayHintProvider":       true,
+				"callHierarchyProvider":   true,
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -521,6 +522,26 @@ func (s *server) handle(m *message) {
 		_ = json.Unmarshal(m.Params, &rp)
 		s.mu.Lock()
 		res, err := s.semanticTokens(path, rp.Range.Start.Line, rp.Range.End.Line)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/prepareCallHierarchy":
+		s.mu.Lock()
+		res, err := s.prepareCallHierarchy(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls":
+		var cp struct {
+			Item callItem `json:"item"`
+		}
+		_ = json.Unmarshal(m.Params, &cp)
+		s.mu.Lock()
+		var res any
+		var err error
+		if m.Method == "callHierarchy/incomingCalls" {
+			res, err = s.incomingCalls(cp.Item)
+		} else {
+			res, err = s.outgoingCalls(cp.Item)
+		}
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":

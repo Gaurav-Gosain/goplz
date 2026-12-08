@@ -48,6 +48,8 @@ the index was still building.
   comments, strings and numbers.
 - Code actions: add a missing import, remove an unused import, fill a struct
   literal, and the suggested fixes of the analyzers.
+- Call hierarchy: incoming calls from the references index, outgoing calls
+  from the body of the function.
 - Rename of objects declared in the workspace.
 
 Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
