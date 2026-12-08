@@ -202,7 +202,6 @@ func TestChildRealmSharesBase(t *testing.T) {
 	}
 }
 
-
 // With more direct importers than the daemon checks itself, the importers
 // that name the changed declaration are checked first.
 func TestClosedImporterThatNamesTheChange(t *testing.T) {
