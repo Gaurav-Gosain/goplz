@@ -1,6 +1,7 @@
 package goplz
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,10 @@ type doc struct {
 	declVer int
 	// workerDecl is decl when the worker last checked the importers.
 	workerDecl string
+	// declText is text at workerDecl; changed holds the exported names whose
+	// declarations changed since the importers were last checked.
+	declText []byte
+	changed  []string
 }
 
 type server struct {
@@ -272,7 +277,7 @@ func (s *server) handle(m *message) {
 		s.mu.Lock()
 		d := &doc{text: []byte(p.TextDocument.Text), version: p.TextDocument.Version}
 		d.decl, d.declVer = declHash(path, d.text), d.version
-		d.workerDecl = d.decl
+		d.workerDecl, d.declText = d.decl, d.text
 		s.docs[path] = d
 		s.staleFor(path)
 		s.mu.Unlock()
@@ -298,6 +303,12 @@ func (s *server) handle(m *message) {
 		declChanged := d.decl != d.workerDecl
 		if declChanged {
 			d.workerDecl = d.decl
+			for _, n := range changedDecls(path, d.declText, d.text) {
+				if !slices.Contains(d.changed, n) {
+					d.changed = append(d.changed, n)
+				}
+			}
+			d.declText = d.text
 		}
 		s.staleFor(path)
 		s.mu.Unlock()
@@ -728,13 +739,15 @@ func (s *server) diagnose(path string, withWorker bool) {
 		return
 	}
 	s.mu.Unlock()
-	s.runWorker([]*pkgMeta{meta})
+	s.runWorker([]*pkgMeta{meta}, nil)
 }
 
 // runWorker checks packages whole in a worker process and publishes the
 // results. It hands the worker the session realm's export listing and the
 // unsaved documents, so the worker runs no go list for them.
-func (s *server) runWorker(metas []*pkgMeta) {
+// runWorker checks metas in a worker process and publishes the results;
+// then, when set, runs after the results are in (or the run failed).
+func (s *server) runWorker(metas []*pkgMeta, then func()) {
 	s.mu.Lock()
 	r := s.getRealm()
 	req := CheckRequest{File: metas[0].Files[0], Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
@@ -766,6 +779,9 @@ func (s *server) runWorker(metas []*pkgMeta) {
 	}
 	s.mu.Unlock()
 	go func() {
+		if then != nil {
+			defer then()
+		}
 		run := s.cfg.Worker
 		if run == nil {
 			run = RunCheck
@@ -815,6 +831,10 @@ func (s *server) runWorker(metas []*pkgMeta) {
 func (s *server) diagnoseImporters(path string) {
 	s.mu.Lock()
 	meta, err := s.metaFor(path)
+	var names []string
+	if d := s.docs[path]; d != nil {
+		names, d.changed = d.changed, nil
+	}
 	root := s.roots[path]
 	if root == "" {
 		root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
@@ -858,12 +878,33 @@ func (s *server) diagnoseImporters(path string) {
 		return
 	}
 	s.cfg.Log("checking %d importers of %s", len(metas), meta.Path)
-	s.runWorker(metas)
+	// The worker checks the direct importers first and publishes them, then
+	// the others: a package with hundreds of importers would otherwise hold
+	// back the errors of its callers until all of them are checked.
+	var near, far []*pkgMeta
+	for _, m := range metas {
+		if direct[m.ID] {
+			near = append(near, m)
+		} else {
+			far = append(far, m)
+		}
+	}
+	if len(near) == 0 {
+		near, far = far, nil
+	}
+	s.runWorker(near, func() {
+		if len(far) > 0 {
+			s.runWorker(far, nil)
+		}
+	})
 	// The type errors of the closed direct importers come from the daemon
 	// first: the worker is a new process that loads every export file
 	// before it checks. Its results, with the analyzers, replace these.
+	// The importers that name the declarations of the changed file go
+	// first: they are the ones a signature change breaks.
+	quick := byMentions(near, meta.Name, names)
 	n := 0
-	for _, m := range metas {
+	for _, m := range quick {
 		if !direct[m.ID] || n == quickImporters {
 			continue
 		}
@@ -908,6 +949,97 @@ func (s *server) diagnoseImporters(path string) {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// exportedDecls returns the source of the exported top-level declarations
+// of a Go file by name (functions without their bodies, not methods).
+func exportedDecls(path string, text []byte) map[string]string {
+	out := map[string]string{}
+	fset := token.NewFileSet()
+	af, _ := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
+	if af == nil {
+		return out
+	}
+	src := func(from, to token.Pos) string {
+		a, b := fset.Position(from).Offset, fset.Position(to).Offset
+		if a < 0 || b > len(text) || a > b {
+			return ""
+		}
+		return string(text[a:b])
+	}
+	for _, d := range af.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.IsExported() {
+				end := d.End()
+				if d.Body != nil {
+					end = d.Body.Lbrace
+				}
+				out[d.Name.Name] = src(d.Pos(), end)
+			}
+		case *ast.GenDecl:
+			for _, sp := range d.Specs {
+				switch sp := sp.(type) {
+				case *ast.TypeSpec:
+					if sp.Name.IsExported() {
+						out[sp.Name.Name] = src(sp.Pos(), sp.End())
+					}
+				case *ast.ValueSpec:
+					for _, id := range sp.Names {
+						if id.IsExported() {
+							out[id.Name] = src(sp.Pos(), sp.End())
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// changedDecls returns the exported names whose declarations differ between
+// two versions of a file, added and removed ones included.
+func changedDecls(path string, old, new []byte) []string {
+	a, b := exportedDecls(path, old), exportedDecls(path, new)
+	var out []string
+	for n, s := range a {
+		if b[n] != s {
+			out = append(out, n)
+		}
+	}
+	for n := range b {
+		if _, ok := a[n]; !ok {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// byMentions orders metas by the number of their files that name pkg.N for
+// a name N of names, most first; the order of the others stays.
+func byMentions(metas []*pkgMeta, pkg string, names []string) []*pkgMeta {
+	if len(names) == 0 || pkg == "" {
+		return metas
+	}
+	score := map[string]int{}
+	for _, m := range metas {
+		for _, f := range m.Files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			for _, n := range names {
+				if bytes.Contains(b, []byte(pkg+"."+n)) {
+					score[m.ID]++
+					break
+				}
+			}
+		}
+	}
+	out := slices.Clone(metas)
+	slices.SortStableFunc(out, func(a, b *pkgMeta) int { return score[b.ID] - score[a.ID] })
+	return out
 }
 
 // quickImporters bounds the direct importers the daemon checks itself after

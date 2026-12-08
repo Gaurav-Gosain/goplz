@@ -201,3 +201,40 @@ func TestChildRealmSharesBase(t *testing.T) {
 		t.Errorf("the child realm read %d export files that the change does not reach", n)
 	}
 }
+
+
+// With more direct importers than the daemon checks itself, the importers
+// that name the changed declaration are checked first.
+func TestClosedImporterThatNamesTheChange(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n\nfunc G() int { return 2 }\n"
+	aNew := "package a\n\nfunc F() string { return \"x\" }\n\nfunc G() int { return 2 }\n"
+	tree := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"z/z.go": "package z\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
+	}
+	for i := range 2 * quickImporters {
+		p := fmt.Sprintf("d%02d", i)
+		tree[p+"/"+p+".go"] = "package " + p + "\n\nimport \"example.com/m/a\"\n\nvar Y = a.G()\n"
+	}
+	dir := writeTree(t, tree)
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	c := startServerWith(t, Config{Env: env, Worker: func(req CheckRequest) (CheckResult, error) {
+		<-release
+		return RunCheck(req)
+	}})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile, zFile := filepath.Join(dir, "a", "a.go"), filepath.Join(dir, "z", "z.go")
+	c.call("workspace/symbol", map[string]any{"query": "F"})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	start := time.Now()
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	c.waitDiags(zFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("the closed importer got its diagnostics after %v", d)
+	}
+}
