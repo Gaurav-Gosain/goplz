@@ -63,6 +63,8 @@ jobs:
         if: matrix.compiler == 'marmot'
         run: |
           marmot version
+          # marmot v0.1.0 does not create the directory of -o.
+          mkdir -p dist
           marmot build -release -trimpath -o dist/goplz ./cmd/goplz
       - name: Build with go
         if: matrix.compiler == 'gc'
