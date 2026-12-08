@@ -1,22 +1,118 @@
 name: release
+
+# A tag v* builds every archive and creates a draft release with them.
+# workflow_dispatch builds and tests the same archives without a release:
+# they are kept as workflow artifacts.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+
 permissions:
-  contents: write
+  contents: read
+
+env:
+  MARMOT_VERSION: v0.1.0
+
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # marmot -release builds natively on each of its release targets.
+          # Linux builds run on Ubuntu 22.04, so the binary needs only glibc 2.35.
+          - { target: linux-amd64, runner: ubuntu-22.04, compiler: marmot }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm, compiler: marmot }
+          - { target: darwin-arm64, runner: macos-latest, compiler: marmot }
+          # marmot has no Intel Mac release: this archive is built with go build.
+          - { target: darwin-amd64, runner: ubuntu-22.04, compiler: gc }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      COMPILER: ${{ matrix.compiler }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          version: '~> v2'
-          args: release --clean
+      - name: Version
+        id: version
+        run: |
+          case "$GITHUB_REF" in
+          refs/tags/v*) v=$GITHUB_REF_NAME ;;
+          *) v=dev-$(git rev-parse --short=12 HEAD) ;;
+          esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # marmot build takes no -ldflags, so both builds get the version from a file.
+          if [ "$COMPILER" = marmot ]; then built="marmot $MARMOT_VERSION"; else built="go build"; fi
+          f=cmd/goplz/version_release.go
+          echo 'package main' > $f
+          echo >> $f
+          echo "func init() { version = \"$v, built with $built\" }" >> $f
+          cat $f
+      - name: Install marmot
+        if: matrix.compiler == 'marmot'
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/Gaurav-Gosain/marmot/$MARMOT_VERSION/scripts/dist/install.sh" | sh -s -- "$MARMOT_VERSION"
+          echo "$HOME/.marmot/bin" >> "$GITHUB_PATH"
+      - name: Build with marmot
+        if: matrix.compiler == 'marmot'
+        run: |
+          marmot version
+          marmot build -release -trimpath -o dist/goplz ./cmd/goplz
+      - name: Build with go
+        if: matrix.compiler == 'gc'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CGO_ENABLED: '0'
+        run: GOOS=${TARGET%-*} GOARCH=${TARGET#*-} go build -trimpath -ldflags='-s -w' -o dist/goplz ./cmd/goplz
+      - name: Smoke test
+        # The gc archive is a cross build and cannot run here.
+        if: matrix.compiler == 'marmot'
+        run: |
+          ./dist/goplz version
+          sh bench/smoke.sh "$PWD/dist/goplz"
+      - name: Package
+        id: package
+        run: |
+          name="goplz_${{ steps.version.outputs.version }}_${TARGET%-*}_${TARGET#*-}_$COMPILER"
+          mkdir "$name"
+          cp dist/goplz LICENSE README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp install.sh dist/
+          cd dist
+          sha256sum goplz_*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/goplz_*.tar.gz
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/*
