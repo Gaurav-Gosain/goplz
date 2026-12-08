@@ -41,10 +41,12 @@ the index was still building.
 - Document symbols and fuzzy workspace symbols.
 - Completion of names in scope, members and imported packages.
 - Formatting (gofmt) and organize imports.
+- Code actions: add a missing import, remove an unused import, fill a struct
+  literal, and the suggested fixes of the analyzers.
 - Rename of objects declared in the workspace.
 
-Not yet supported: code actions and quick fixes, completion of packages that
-are not imported, workspace-wide diagnostics, go.mod and go.work files, inlay
+Not yet supported: completion of packages that are not imported,
+workspace-wide diagnostics, go.mod and go.work files, inlay
 hints, semantic tokens, call and type hierarchy, and Windows.
 
 ## Install

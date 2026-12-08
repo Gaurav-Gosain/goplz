@@ -324,6 +324,7 @@ func (s *server) handle(m *message) {
 				"documentSymbolProvider":  true,
 				"workspaceSymbolProvider": true,
 				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
+				"codeActionProvider":      map[string]any{"codeActionKinds": codeActionKinds},
 			},
 			"serverInfo": map[string]any{"name": "goplz"},
 		}, nil)
@@ -439,13 +440,14 @@ func (s *server) handle(m *message) {
 		s.reply(m, res, err)
 	case "textDocument/codeAction":
 		var cp struct {
+			Range   lspRange `json:"range"`
 			Context struct {
 				Only []string `json:"only"`
 			} `json:"context"`
 		}
 		_ = json.Unmarshal(m.Params, &cp)
 		s.mu.Lock()
-		res, err := s.codeActions(p.TextDocument.URI, path, cp.Context.Only)
+		res, err := s.codeActions(p.TextDocument.URI, path, cp.Range, cp.Context.Only)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "workspace/symbol":
@@ -1167,12 +1169,6 @@ func (s *server) publishPkg(meta *pkgMeta, live *checked) {
 }
 
 func (s *server) publish(file string, text []byte, ds []diag) {
-	type lspDiag struct {
-		Range    lspRange `json:"range"`
-		Severity int      `json:"severity"`
-		Source   string   `json:"source"`
-		Message  string   `json:"message"`
-	}
 	out := []lspDiag{}
 	for _, d := range ds {
 		sev := d.Severity

@@ -30,6 +30,9 @@ type sharedIndex struct {
 	graphs map[string]*graphEntry // by root and environment
 	keys   map[*graph]*keys       // content keys, valid for generation gen
 	gen    atomic.Uint64          // changes with every edit, save or file event
+	// refresh holds the graphs (by root and environment) that peekGraph
+	// reloads in the background; under mu.
+	refresh map[string]bool
 }
 
 type graphEntry struct {
@@ -57,6 +60,45 @@ func (s *server) graphFor(path string) (*graph, error) {
 	end := s.progress("Loading the workspace", root)
 	defer end()
 	return s.graphAt(root, s.overlayFile(), s.dirtyDocs())
+}
+
+// peekGraph returns the workspace graph of path when it is in memory and
+// current, or nil. Then it reloads the graph in the background: requests
+// that run as the user types (completion, code actions) never wait for go
+// list.
+func (s *server) peekGraph(path string) *graph {
+	root := s.roots[path]
+	if root == "" {
+		root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+	}
+	si := s.index()
+	k := root + "\x00" + envKey(s.cfg.Env)
+	si.mu.Lock()
+	if e := si.graphs[k]; e != nil && !e.stale {
+		si.mu.Unlock()
+		return e.g
+	}
+	busy := si.refresh[k]
+	if !busy {
+		if si.refresh == nil {
+			si.refresh = map[string]bool{}
+		}
+		si.refresh[k] = true
+	}
+	si.mu.Unlock()
+	if busy {
+		return nil
+	}
+	overlay, dirty := s.overlayFile(), s.dirtyDocs()
+	go func() {
+		if _, err := s.graphAt(root, overlay, dirty); err != nil {
+			s.cfg.Log("graph of %s: %v", root, err)
+		}
+		si.mu.Lock()
+		delete(si.refresh, k)
+		si.mu.Unlock()
+	}()
+	return nil
 }
 
 // graphAt returns the workspace graph of root: from memory, from a valid

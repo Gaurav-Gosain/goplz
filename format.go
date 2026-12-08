@@ -80,15 +80,21 @@ func (s *server) stdPackages() []string {
 }
 
 // importCandidates returns the import paths whose package is named name,
-// best first: standard library, then the workspace and its dependencies.
-func (s *server) importCandidates(path, name string) []string {
+// best first: standard library, then the workspace and its dependencies
+// (wait loads the workspace graph; else only a graph in memory and
+// current counts, and no go list runs).
+func (s *server) importCandidates(path, name string, wait bool) []string {
 	var std, other []string
 	for _, p := range s.stdPackages() {
 		if pathName(p) == name {
 			std = append(std, p)
 		}
 	}
-	if g, err := s.graphFor(path); err == nil {
+	g := s.peekGraph(path)
+	if g == nil && wait {
+		g, _ = s.graphFor(path)
+	}
+	if g != nil {
 		seen := map[string]bool{}
 		for _, w := range g.pkgs {
 			m := w.meta
@@ -146,8 +152,9 @@ func importable(p, file string, g *graph) bool {
 }
 
 // organizeImports removes unused imports, adds missing ones and sorts the
-// import block.
-func (s *server) organizeImports(path string) ([]textEdit, error) {
+// import block. wait lets it load the workspace graph for the packages to
+// add.
+func (s *server) organizeImports(path string, wait bool) ([]textEdit, error) {
 	c, err := s.checkedFor(path)
 	if err != nil {
 		return nil, err
@@ -221,7 +228,7 @@ func (s *server) organizeImports(path string) ([]textEdit, error) {
 		}
 	})
 	for _, name := range names {
-		for _, p := range s.importCandidates(path, name) {
+		for _, p := range s.importCandidates(path, name, wait) {
 			if s.exportsAll(p, path, missing[name]) {
 				add = append(add, p)
 				break

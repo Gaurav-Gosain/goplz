@@ -13,8 +13,9 @@ func apply(t *testing.T, text string, es []textEdit) string {
 	b := []byte(text)
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		a := offsetOf(b, e.Range.Start.Line, e.Range.Start.Character)
-		z := offsetOf(b, e.Range.End.Line, e.Range.End.Character)
+		// Columns are UTF-16 units, as the protocol counts them.
+		a := offsetOf(b, e.Range.Start.Line, byteCol(lineAt(b, e.Range.Start.Line), e.Range.Start.Character))
+		z := offsetOf(b, e.Range.End.Line, byteCol(lineAt(b, e.Range.End.Line), e.Range.End.Character))
 		b = append(b[:a:a], append([]byte(e.NewText), b[z:]...)...)
 	}
 	return string(b)
