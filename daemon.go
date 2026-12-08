@@ -129,11 +129,14 @@ func ServeDaemon(cfg DaemonConfig) error {
 	active := 0
 	last := time.Now()
 	go func() {
-		for {
+		for tick := 1; ; tick++ {
 			time.Sleep(time.Second)
 			mu.Lock()
 			idle := active == 0 && time.Since(last) > cfg.Idle
 			mu.Unlock()
+			if tick%60 == 0 && shared.dropIdle(checkIdle) {
+				debug.FreeOSMemory()
+			}
 			if idle {
 				cfg.Log("idle for %v: exiting", cfg.Idle)
 				ln.Close()

@@ -58,13 +58,27 @@ func NewShared() *Shared {
 	return &Shared{realms: map[string]*realm{}, idx: &sharedIndex{store: newSegStore(""), hasher: &hasher{files: map[string]fileHash{}}, graphs: map[string]*graphEntry{}, keys: map[*graph]*keys{}}}
 }
 
-// sharedChecks bounds the checked packages that the sessions share.
-const sharedChecks = 16
+// sharedChecks bounds the checked packages that the sessions share, by
+// count and by estimated heap; the newest entry stays whatever its size. A
+// package of 500 files costs over 100 MB, so a count alone lets the daemon
+// grow far past its memory limit.
+var sharedCheckBytes int64 = 128 << 20 // a var for tests
+
+const (
+	sharedChecks = 16
+	// checkCost is the heap of a check per byte of parsed source (syntax
+	// trees, objects and type info), measured after GC.
+	checkCost = 40
+	// checkIdle drops checks that no session asked for in this time.
+	checkIdle = 5 * time.Minute
+)
 
 type sharedCheck struct {
 	key  string
-	slot string // realm, package and files with bodies: one entry each
+	slot string // session and package: one entry each
 	c    *checked
+	cost int64 // estimated heap
+	used time.Time
 }
 
 func (sh *Shared) check(key string) *checked {
@@ -72,6 +86,7 @@ func (sh *Shared) check(key string) *checked {
 	defer sh.mu.Unlock()
 	for i, e := range sh.checks {
 		if e.key == key {
+			e.used = time.Now()
 			sh.checks = slices.Insert(slices.Delete(sh.checks, i, i+1), 0, e)
 			return e.c
 		}
@@ -85,10 +100,38 @@ func (sh *Shared) keep(key, slot string, c *checked) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.checks = slices.DeleteFunc(sh.checks, func(e sharedCheck) bool { return e.slot == slot })
-	sh.checks = slices.Insert(sh.checks, 0, sharedCheck{key, slot, c})
-	if len(sh.checks) > sharedChecks {
-		sh.checks = sh.checks[:sharedChecks]
+	cost := int64(c.fset.Base()) * checkCost
+	sh.checks = slices.Insert(sh.checks, 0, sharedCheck{key, slot, c, cost, time.Now()})
+	total := int64(0)
+	for i, e := range sh.checks {
+		total += e.cost
+		if i > 0 && (i >= sharedChecks || total > sharedCheckBytes) {
+			clear(sh.checks[i:])
+			sh.checks = sh.checks[:i]
+			break
+		}
 	}
+}
+
+// dropIdle drops the checks that no session asked for in idle; it reports
+// whether it dropped any.
+func (sh *Shared) dropIdle(idle time.Duration) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	n := len(sh.checks)
+	sh.checks = slices.DeleteFunc(sh.checks, func(e sharedCheck) bool { return time.Since(e.used) > idle })
+	return len(sh.checks) < n
+}
+
+// checkBytes returns the estimated heap of the shared checks.
+func (sh *Shared) checkBytes() int64 {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	var n int64
+	for _, e := range sh.checks {
+		n += e.cost
+	}
+	return n
 }
 
 // rootOf returns the workspace root of dir, cached.
@@ -144,7 +187,7 @@ type server struct {
 	metas      map[string]*pkgMeta // by file
 	realm      *realm
 	tmp        string
-	cache      []*checked                   // most recent first
+	cache      []sessionCheck               // most recent first
 	worker     map[string]map[string][]diag // package ID -> file -> diagnostics
 	wgen       map[string]int               // package ID -> generation of the worker run
 	wdone      map[string]int               // package ID -> generation of the last worker result
@@ -162,6 +205,15 @@ type server struct {
 }
 
 const maxChecked = 8
+
+// sessionCheck finds a shared check without hashing the documents again.
+// It holds no check: the shared entries are what bound the heap.
+type sessionCheck struct {
+	key   string
+	meta  *pkgMeta
+	realm *realm
+	skey  string
+}
 
 // Serve runs the server on one client connection until exit or EOF.
 func Serve(cfg Config, in io.Reader, out io.Writer) error {
@@ -457,7 +509,7 @@ func (s *server) handle(m *message) {
 // declarations of the unsaved documents change.
 func (s *server) staleFor(path string) {
 	s.index().gen.Add(1)
-	s.cache = slices.DeleteFunc(s.cache, func(c *checked) bool { return slices.Contains(c.meta.Files, path) })
+	s.cache = slices.DeleteFunc(s.cache, func(e sessionCheck) bool { return slices.Contains(e.meta.Files, path) })
 }
 
 // dropRealm forgets the realm; a shared one is marked stale for every
@@ -652,10 +704,16 @@ func (s *server) checkedFor(path string) (*checked, error) {
 	}
 	key := meta.ID + "|" + strings.Join(slices.Sorted(maps.Keys(bodies)), ",")
 	r := s.getRealm()
-	for i, c := range s.cache {
-		if c.key == key && c.meta == meta && c.realm == r {
-			s.cache = slices.Insert(slices.Delete(s.cache, i, i+1), 0, c)
-			return c, nil
+	// Entries of an older realm are not asked for again.
+	s.cache = slices.DeleteFunc(s.cache, func(e sessionCheck) bool { return e.realm != r })
+	for i, e := range s.cache {
+		if e.key == key && e.meta == meta {
+			if c := s.cfg.Shared.check(e.skey); c != nil {
+				s.cache = slices.Insert(slices.Delete(s.cache, i, i+1), 0, e)
+				return c, nil
+			}
+			s.cache = slices.Delete(s.cache, i, i+1)
+			break
 		}
 	}
 	// Sessions that check the same files against the same realm share the
@@ -680,9 +738,12 @@ func (s *server) checkedFor(path string) (*checked, error) {
 			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
 		}
 		c.key = key
-		s.cfg.Shared.keep(skey, fmt.Sprintf("%p\x00%s", r, key), c)
+		// One slot per session and package: a check against a newer edit,
+		// or with another file open, replaces the older one. Other sessions
+		// still find it by skey while it stays.
+		s.cfg.Shared.keep(skey, fmt.Sprintf("%p\x00%s", s, meta.ID), c)
 	}
-	s.cache = slices.Insert(s.cache, 0, c)
+	s.cache = slices.Insert(s.cache, 0, sessionCheck{key, meta, r, skey})
 	if len(s.cache) > maxChecked {
 		s.cache = s.cache[:maxChecked]
 	}
