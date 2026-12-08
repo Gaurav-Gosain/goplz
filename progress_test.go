@@ -20,7 +20,7 @@ func TestProgressOfSlowLoad(t *testing.T) {
 		})
 		// The second go list is the check's listing of the imports.
 		var n atomic.Int32
-		slow := func(string) {
+		slow := func(string, []string) {
 			if n.Add(1) == 2 {
 				time.Sleep(progressDelay + 200*time.Millisecond)
 			}

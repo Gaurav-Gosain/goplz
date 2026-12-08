@@ -30,8 +30,10 @@ import (
 // direct imports of checked packages are read whole; their dependencies hold
 // only the objects their export data mentions.
 type realm struct {
-	mu      sync.Mutex // held while a package is checked against the realm
-	stale   bool
+	mu sync.Mutex // held while a package is checked against the realm
+	// stale is atomic: a check holds mu for as long as go list runs, and
+	// callers that hold Shared.mu must not wait for that.
+	stale   atomic.Bool
 	env     []string
 	fset    *token.FileSet
 	pkgs    map[string]*types.Package // by import path
@@ -77,9 +79,7 @@ func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *r
 
 // isStale reports whether r or its base was dropped.
 func (r *realm) isStale() bool {
-	r.mu.Lock()
-	st := r.stale
-	r.mu.Unlock()
+	st := r.stale.Load()
 	if !st && r.base != nil {
 		return r.base.isStale()
 	}
@@ -119,20 +119,47 @@ func goEnvOf(env []string, k string) string {
 
 // ensure lists the export data of paths and their dependencies.
 func (r *realm) ensure(dir string, paths []string) {
+	if missing := r.missing(paths); len(missing) > 0 {
+		r.merge(missing, r.list(dir, missing))
+	}
+}
+
+// ensureUnlocked is ensure for a caller that holds r.mu and has not started
+// to type check: go list runs with the lock released. A cold build cache can
+// make it run for a minute, and other sessions read the realm meanwhile.
+func (r *realm) ensureUnlocked(dir string, paths []string) {
+	missing := r.missing(paths)
+	if len(missing) == 0 {
+		return
+	}
+	r.mu.Unlock()
+	out := r.list(dir, missing)
+	r.mu.Lock()
+	r.merge(missing, out)
+}
+
+func (r *realm) missing(paths []string) []string {
 	var missing []string
 	for _, p := range paths {
 		if _, ok := r.exports[p]; !ok && p != "unsafe" && p != "C" {
 			missing = append(missing, p)
 		}
 	}
-	if len(missing) == 0 {
-		return
-	}
+	return missing
+}
+
+// list runs go list for missing; it reads only fields that do not change.
+func (r *realm) list(dir string, missing []string) []byte {
 	args := []string{"list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir,Name,GoFiles,Imports,Error"}
 	if r.overlay != "" {
 		args = append(args, "-overlay", r.overlay)
 	}
 	out, _ := goCmd(r.env, dir, append(args, missing...)...)
+	return out
+}
+
+// merge records the output of list; entries already there stay.
+func (r *realm) merge(missing []string, out []byte) {
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {
 		var p struct {
@@ -142,6 +169,9 @@ func (r *realm) ensure(dir string, paths []string) {
 		}
 		if dec.Decode(&p) != nil {
 			break
+		}
+		if _, ok := r.exports[p.ImportPath]; ok {
+			continue
 		}
 		l := p.listed
 		if p.Error != nil {
@@ -348,7 +378,8 @@ type sourceFunc func(path string) ([]byte, bool)
 
 // check type checks meta. Files in bodies keep function bodies, the others
 // keep declarations only; diagnostics are kept for files with bodies.
-// full checks every file with bodies.
+// full checks every file with bodies. The caller holds r.mu; check releases
+// it while go list runs, before the type check.
 func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
 	t0 := time.Now()
 	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
@@ -396,7 +427,7 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	}
 	slices.Sort(imports)
 	tParse := time.Now()
-	r.ensure(meta.Dir, slices.Compact(imports))
+	r.ensureUnlocked(meta.Dir, slices.Compact(imports))
 	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},

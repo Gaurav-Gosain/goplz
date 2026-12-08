@@ -62,8 +62,9 @@ func goCmd(env []string, dir string, args ...string) ([]byte, error) {
 // require; goplz itself leaves it nil. Set it before the server starts.
 var ListRetry func(dir string, env []string, text string) string
 
-// onList, when set (tests), is called with the directory of each go list command.
-var onList atomic.Pointer[func(dir string)]
+// onList, when set (tests), is called with the directory and arguments of
+// each go list command.
+var onList atomic.Pointer[func(dir string, args []string)]
 
 // goLists counts go list runs (tests).
 var goLists atomic.Int64
@@ -72,7 +73,7 @@ func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "list" {
 		goLists.Add(1)
 		if f := onList.Load(); f != nil {
-			(*f)(dir)
+			(*f)(dir, args)
 		}
 	}
 	cmd := exec.Command("go", args...)

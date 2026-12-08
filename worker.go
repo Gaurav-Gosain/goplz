@@ -89,7 +89,9 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	}
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
+		r.mu.Lock()
 		c := check(r, meta, src, nil, true)
+		r.mu.Unlock()
 		var ds []diag
 		for _, f := range meta.Files {
 			ds = append(ds, c.diags[f]...)

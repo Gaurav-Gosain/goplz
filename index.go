@@ -291,7 +291,10 @@ func RunIndex(req IndexRequest, out io.Writer) error {
 	enc := json.NewEncoder(out)
 	for _, meta := range req.Pkgs {
 		decl := req.DeclOnly[meta.ID]
-		idx := buildIndex(check(r, meta, src, nil, !decl))
+		r.mu.Lock()
+		c := check(r, meta, src, nil, !decl)
+		r.mu.Unlock()
+		idx := buildIndex(c)
 		if decl {
 			// Keep only declarations: implementations need their positions.
 			for k, rs := range idx.Refs {

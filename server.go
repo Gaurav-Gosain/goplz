@@ -519,9 +519,7 @@ func (s *server) dropRealm() {
 		if r.base != nil {
 			r = r.base
 		}
-		r.mu.Lock()
-		r.stale = true
-		r.mu.Unlock()
+		r.stale.Store(true)
 	}
 	s.realm = nil
 }
@@ -1241,10 +1239,9 @@ func (s *server) position(c *checked, obj types.Object) (token.Position, bool) {
 	// Export data keeps the line of a declaration but not its column, and
 	// names standard library files from $GOROOT: find the column of the
 	// name on that line in the declarations of the file.
-	r := s.getRealm()
-	r.mu.Lock()
-	p := r.fset.Position(obj.Pos())
-	r.mu.Unlock()
+	// A FileSet is safe for concurrent use: no realm lock, which a check
+	// holds for long.
+	p := s.getRealm().fset.Position(obj.Pos())
 	if !p.IsValid() {
 		return p, false
 	}

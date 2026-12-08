@@ -360,7 +360,7 @@ func TestListRetry(t *testing.T) {
 func countLists(t *testing.T) func(dir string) int32 {
 	var mu sync.Mutex
 	n := map[string]int32{}
-	f := func(dir string) {
+	f := func(dir string, _ []string) {
 		mu.Lock()
 		n[dir]++
 		mu.Unlock()
