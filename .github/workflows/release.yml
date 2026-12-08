@@ -21,12 +21,14 @@ jobs:
       matrix:
         include:
           # marmot -release builds natively on each of its release targets.
-          # Linux builds run on Ubuntu 22.04, so the binary needs only glibc 2.35.
-          - { target: linux-amd64, runner: ubuntu-22.04, compiler: marmot }
-          - { target: linux-arm64, runner: ubuntu-22.04-arm, compiler: marmot }
-          - { target: darwin-arm64, runner: macos-latest, compiler: marmot }
+          # Linux builds run on Ubuntu 22.04: the binaries need glibc 2.34 or newer.
+          - { target: linux-amd64, runner: ubuntu-22.04, compiler: marmot, smoke: true }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm, compiler: marmot, smoke: true }
+          # marmot v0.1.0 -release fails on darwin-arm64 (LLVM cannot select
+          # llvm.aarch64.crypto.sha256h). Set compiler: marmot when it is fixed.
+          - { target: darwin-arm64, runner: macos-latest, compiler: gc, smoke: true }
           # marmot has no Intel Mac release: this archive is built with go build.
-          - { target: darwin-amd64, runner: ubuntu-22.04, compiler: gc }
+          - { target: darwin-amd64, runner: ubuntu-22.04, compiler: gc, smoke: false }
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
@@ -72,8 +74,8 @@ jobs:
           CGO_ENABLED: '0'
         run: GOOS=${TARGET%-*} GOARCH=${TARGET#*-} go build -trimpath -ldflags='-s -w' -o dist/goplz ./cmd/goplz
       - name: Smoke test
-        # The gc archive is a cross build and cannot run here.
-        if: matrix.compiler == 'marmot'
+        # A cross build cannot run on its runner.
+        if: matrix.smoke
         run: |
           ./dist/goplz version
           sh bench/smoke.sh "$PWD/dist/goplz"
