@@ -10,6 +10,7 @@
 #   GOPLS          gopls binary (default: gopls $GOPLS_VERSION, installed in WORKDIR)
 #   GOPLS_VERSION  default v0.24.0
 #   TOOLS_TAG      the x/tools tag to measure on, default v0.53.0
+#   SERVERS        the servers to measure, default "gopls goplz"
 #
 # Linux only: the memory steps read /proc and use ss(8).
 set -eu
@@ -21,6 +22,9 @@ WORK=$(cd "$1" && pwd)
 [ -z "$(ls -A "$WORK")" ] || { echo "run.sh: $WORK is not empty" >&2; exit 2; }
 GOPLS_VERSION=${GOPLS_VERSION:-v0.24.0}
 TOOLS_TAG=${TOOLS_TAG:-v0.53.0}
+SERVERS=${SERVERS:-gopls goplz}
+case " $SERVERS " in *" gopls "*) gopls=1 ;; *) gopls=0 ;; esac
+case " $SERVERS " in *" goplz "*) goplz=1 ;; *) goplz=0 ;; esac
 mkdir -p "$WORK/bin" "$WORK/out" "$WORK/run" "$WORK/cache"
 chmod 700 "$WORK/run"
 
@@ -34,11 +38,11 @@ if [ -z "${GOPLZ:-}" ]; then
 	(cd "$BENCH/.." && go build -trimpath -o "$WORK/bin/goplz" ./cmd/goplz)
 	GOPLZ="$WORK/bin/goplz"
 fi
-if [ -z "${GOPLS:-}" ]; then
+if [ $gopls = 1 ] && [ -z "${GOPLS:-}" ]; then
 	GOBIN="$WORK/bin" go install "golang.org/x/tools/gopls@$GOPLS_VERSION"
 	GOPLS="$WORK/bin/gopls"
 fi
-export GOPLZ GOPLS
+export GOPLZ GOPLS="${GOPLS:-}"
 
 # Two checkouts of the same tag: the second stands for another worktree.
 git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "$WS"
@@ -67,28 +71,36 @@ bench() {
 
 # Each server runs its plan twice. The first run fills the caches; the
 # numbers come from the second run.
-bench gopls gopls-cold
-bench gopls gopls
-bench gopls-first gopls-first
-bench goplz goplz-cold
-keep_logs goplz-cold
-stop_daemons
-rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
-bench goplz goplz
-keep_logs goplz
-stop_daemons
-rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
-bench goplz-first goplz-first
-keep_logs goplz-first
-stop_daemons
+if [ $gopls = 1 ]; then
+	bench gopls gopls-cold
+	bench gopls gopls
+	bench gopls-first gopls-first
+fi
+if [ $goplz = 1 ]; then
+	bench goplz goplz-cold
+	keep_logs goplz-cold
+	stop_daemons
+	rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
+	bench goplz goplz
+	keep_logs goplz
+	stop_daemons
+	rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
+	bench goplz-first goplz-first
+	keep_logs goplz-first
+	stop_daemons
+fi
 
 echo "date: $(date -u +%Y-%m-%d)"
 echo "machine: $(grep -m 1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//'), $(grep -c ^processor /proc/cpuinfo) threads ($(nproc) usable), $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -sr)"
 echo "go: $(go version)"
-echo "gopls: $("$GOPLS" version | head -n 1)"
-echo "goplz: $("$GOPLZ" version)"
+if [ $gopls = 1 ]; then echo "gopls: $("$GOPLS" version | head -n 1)"; fi
+if [ $goplz = 1 ]; then echo "goplz: $("$GOPLZ" version)"; fi
 echo "workspace: golang.org/x/tools $TOOLS_TAG, $(find "$WS" -name '*.go' -not -path "$WS/gopls/*" | wc -l) Go files in the module"
 echo
-"$WORK/bin/lspbench" report "$OUT/gopls.jsonl" "$OUT/gopls-first.jsonl" "$OUT/goplz.jsonl" "$OUT/goplz-first.jsonl"
-# Different answers are a result, not a failed run.
-"$WORK/bin/lspbench" compare "$OUT/gopls-results.jsonl" "$OUT/goplz-results.jsonl" || true
+for f in gopls gopls-first goplz goplz-first; do
+	if [ -f "$OUT/$f.jsonl" ]; then "$WORK/bin/lspbench" report "$OUT/$f.jsonl"; fi
+done
+if [ $gopls = 1 ] && [ $goplz = 1 ]; then
+	# Different answers are a result, not a failed run.
+	"$WORK/bin/lspbench" compare "$OUT/gopls-results.jsonl" "$OUT/goplz-results.jsonl" || true
+fi
