@@ -30,6 +30,10 @@ type handshake struct {
 
 const handshakeVersion = 1
 
+// maxSocketPath is the longest unix socket path that every supported
+// system accepts.
+const maxSocketPath = 103
+
 // SocketDir returns the directory of the daemon sockets, private to the
 // user.
 func SocketDir() (string, error) {
@@ -38,6 +42,11 @@ func SocketDir() (string, error) {
 		base = os.TempDir()
 	}
 	dir := filepath.Join(base, fmt.Sprintf("goplz-%d", os.Getuid()))
+	// A unix socket path holds at most 104 bytes on macOS (108 on Linux):
+	// "/lsp-" + 16 hex + ".sock" must fit after dir.
+	if len(dir)+len("/lsp-0123456789abcdef.sock") > maxSocketPath {
+		dir = filepath.Join("/tmp", fmt.Sprintf("goplz-%d", os.Getuid()))
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
