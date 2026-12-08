@@ -42,12 +42,14 @@ the index was still building.
 - Completion of names in scope, members, imported packages and packages that
   are not imported yet (the completion adds the import).
 - Formatting (gofmt) and organize imports.
+- Inlay hints: parameter names at calls and the types of variables that :=
+  and range declare.
 - Code actions: add a missing import, remove an unused import, fill a struct
   literal, and the suggested fixes of the analyzers.
 - Rename of objects declared in the workspace.
 
-Not yet supported: workspace-wide diagnostics, go.mod and go.work files, inlay
-hints, semantic tokens, call and type hierarchy, and Windows.
+Not yet supported: workspace-wide diagnostics, go.mod and go.work files,
+semantic tokens, call and type hierarchy, and Windows.
 
 ## Install
 

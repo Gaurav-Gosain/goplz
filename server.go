@@ -325,6 +325,7 @@ func (s *server) handle(m *message) {
 				"workspaceSymbolProvider": true,
 				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
 				"codeActionProvider":      map[string]any{"codeActionKinds": codeActionKinds},
+				"inlayHintProvider":       true,
 			},
 			"serverInfo": map[string]any{"name": "goplz"},
 		}, nil)
@@ -492,6 +493,15 @@ func (s *server) handle(m *message) {
 		_ = json.Unmarshal(m.Params, &rp)
 		s.mu.Lock()
 		res, err := s.rename(path, p.Position, rp.NewName)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/inlayHint":
+		var ip struct {
+			Range lspRange `json:"range"`
+		}
+		_ = json.Unmarshal(m.Params, &ip)
+		s.mu.Lock()
+		res, err := s.inlayHints(path, ip.Range)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
