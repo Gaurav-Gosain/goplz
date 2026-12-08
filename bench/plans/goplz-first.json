@@ -1,0 +1,50 @@
+[
+ {
+  "op": "start",
+  "name": "goplz-first",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "goplz-first",
+  "root": "$WS"
+ },
+ {
+  "op": "open",
+  "s": "goplz-first",
+  "files": [
+   "go/packages/packages.go"
+  ]
+ },
+ {
+  "op": "queries",
+  "s": "goplz-first",
+  "files": [
+   "go/packages/packages.go"
+  ],
+  "per": 1,
+  "methods": [
+   "textDocument/definition"
+  ],
+  "repeat": 1
+ },
+ {
+  "op": "queries",
+  "s": "goplz-first",
+  "files": [
+   "go/packages/packages.go"
+  ],
+  "per": 3,
+  "methods": [
+   "textDocument/references"
+  ],
+  "repeat": 1
+ },
+ {
+  "op": "close",
+  "s": "goplz-first"
+ }
+]

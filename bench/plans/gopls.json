@@ -1,0 +1,87 @@
+[
+ {
+  "op": "start",
+  "name": "gopls-c1",
+  "cmd": [
+   "$GOPLS"
+  ],
+  "env": [
+   "GOPLSCACHE=$GOPLSCACHE"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "gopls-c1",
+  "root": "$WS"
+ },
+ {
+  "op": "mem",
+  "pid": "gopls-c1",
+  "name": "fresh server"
+ },
+ {
+  "op": "open",
+  "s": "gopls-c1",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go",
+   "internal/typesinternal/isnamed.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "gopls-c1",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "gopls-c1"
+ },
+ {
+  "op": "queries",
+  "s": "gopls-c1",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3,
+  "out": "$OUT/gopls-results.jsonl"
+ },
+ {
+  "op": "mem",
+  "pid": "gopls-c1",
+  "name": "after gopls-c1"
+ },
+ {
+  "op": "sigedit",
+  "s": "gopls-c1",
+  "name": "Unpointer",
+  "files": [
+   "internal/typesinternal/recv.go",
+   "internal/typesinternal/isnamed.go",
+   "go/ssa/typeset.go"
+  ]
+ },
+ {
+  "op": "mem",
+  "pid": "gopls-c1",
+  "name": "after the signature change"
+ },
+ {
+  "op": "close",
+  "s": "gopls-c1"
+ }
+]

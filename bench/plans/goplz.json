@@ -1,0 +1,324 @@
+[
+ {
+  "op": "start",
+  "name": "goplz-c1",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "goplz-c1",
+  "root": "$WS"
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "fresh server"
+ },
+ {
+  "op": "open",
+  "s": "goplz-c1",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go",
+   "internal/typesinternal/isnamed.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "goplz-c1",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock"
+ },
+ {
+  "op": "queries",
+  "s": "goplz-c1",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3,
+  "out": "$OUT/goplz-results.jsonl"
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after goplz-c1"
+ },
+ {
+  "op": "sigedit",
+  "s": "goplz-c1",
+  "name": "Unpointer",
+  "files": [
+   "internal/typesinternal/recv.go",
+   "internal/typesinternal/isnamed.go",
+   "go/ssa/typeset.go"
+  ]
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after the signature change"
+ },
+ {
+  "op": "start",
+  "name": "goplz-c2",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "goplz-c2",
+  "root": "$WS"
+ },
+ {
+  "op": "open",
+  "s": "goplz-c2",
+  "files": [
+   "go/types/typeutil/map.go",
+   "refactor/rename/check.go",
+   "go/callgraph/vta/graph.go",
+   "internal/refactor/inline/callee.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "goplz-c2",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock"
+ },
+ {
+  "op": "queries",
+  "s": "goplz-c2",
+  "files": [
+   "go/types/typeutil/map.go",
+   "refactor/rename/check.go",
+   "go/callgraph/vta/graph.go",
+   "internal/refactor/inline/callee.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after goplz-c2"
+ },
+ {
+  "op": "start",
+  "name": "goplz-c3",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "goplz-c3",
+  "root": "$WS"
+ },
+ {
+  "op": "open",
+  "s": "goplz-c3",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "goplz-c3",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock"
+ },
+ {
+  "op": "queries",
+  "s": "goplz-c3",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after goplz-c3"
+ },
+ {
+  "op": "start",
+  "name": "goplz-c4",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS2"
+ },
+ {
+  "op": "init",
+  "s": "goplz-c4",
+  "root": "$WS2"
+ },
+ {
+  "op": "open",
+  "s": "goplz-c4",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "goplz-c4",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock"
+ },
+ {
+  "op": "queries",
+  "s": "goplz-c4",
+  "files": [
+   "go/packages/packages.go",
+   "go/ssa/builder.go",
+   "go/analysis/passes/printf/printf.go",
+   "internal/typesinternal/recv.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after goplz-c4"
+ },
+ {
+  "op": "start",
+  "name": "goplz-c5",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS2"
+ },
+ {
+  "op": "init",
+  "s": "goplz-c5",
+  "root": "$WS2"
+ },
+ {
+  "op": "open",
+  "s": "goplz-c5",
+  "files": [
+   "go/types/typeutil/map.go",
+   "refactor/rename/check.go",
+   "go/callgraph/vta/graph.go",
+   "internal/refactor/inline/callee.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "goplz-c5",
+  "ms": 5000,
+  "max": 900000,
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock"
+ },
+ {
+  "op": "queries",
+  "s": "goplz-c5",
+  "files": [
+   "go/types/typeutil/map.go",
+   "refactor/rename/check.go",
+   "go/callgraph/vta/graph.go",
+   "internal/refactor/inline/callee.go"
+  ],
+  "per": 8,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover",
+   "textDocument/references",
+   "textDocument/implementation",
+   "textDocument/documentSymbol",
+   "workspace/symbol",
+   "textDocument/completion"
+  ],
+  "repeat": 3
+ },
+ {
+  "op": "mem",
+  "pid": "sock:$XDG_RUNTIME_DIR/goplz-*/lsp-*.sock",
+  "name": "after goplz-c5"
+ },
+ {
+  "op": "close",
+  "s": "goplz-c1"
+ },
+ {
+  "op": "close",
+  "s": "goplz-c2"
+ },
+ {
+  "op": "close",
+  "s": "goplz-c3"
+ },
+ {
+  "op": "close",
+  "s": "goplz-c4"
+ },
+ {
+  "op": "close",
+  "s": "goplz-c5"
+ }
+]

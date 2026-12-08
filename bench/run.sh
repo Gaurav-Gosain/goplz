@@ -1,0 +1,81 @@
+#!/bin/sh
+# run.sh measures goplz and gopls on a pinned checkout of golang.org/x/tools
+# and prints the numbers that the README quotes.
+#
+# Usage: bench/run.sh WORKDIR
+#
+# WORKDIR holds the checkouts, the binaries, the caches and the logs. It must
+# not exist or be empty. Environment:
+#   GOPLZ          goplz binary (default: built from this checkout)
+#   GOPLS          gopls binary (default: gopls $GOPLS_VERSION, installed in WORKDIR)
+#   GOPLS_VERSION  default v0.24.0
+#   TOOLS_TAG      the x/tools tag to measure on, default v0.53.0
+#
+# Linux only: the memory steps read /proc and use ss(8).
+set -eu
+
+[ $# = 1 ] || { echo "usage: bench/run.sh WORKDIR" >&2; exit 2; }
+BENCH=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$1"
+WORK=$(cd "$1" && pwd)
+[ -z "$(ls -A "$WORK")" ] || { echo "run.sh: $WORK is not empty" >&2; exit 2; }
+GOPLS_VERSION=${GOPLS_VERSION:-v0.24.0}
+TOOLS_TAG=${TOOLS_TAG:-v0.53.0}
+mkdir -p "$WORK/bin" "$WORK/out" "$WORK/run" "$WORK/cache"
+chmod 700 "$WORK/run"
+
+# Private runtime and cache directories: the goplz daemon, its sockets and
+# its index, and the gopls file cache, all start empty.
+export XDG_RUNTIME_DIR="$WORK/run" XDG_CACHE_HOME="$WORK/cache" GOPLSCACHE="$WORK/cache/gopls"
+export WS="$WORK/tools" WS2="$WORK/tools2" OUT="$WORK/out"
+
+(cd "$BENCH" && go build -o "$WORK/bin/lspbench" .)
+if [ -z "${GOPLZ:-}" ]; then
+	(cd "$BENCH/.." && go build -trimpath -o "$WORK/bin/goplz" ./cmd/goplz)
+	GOPLZ="$WORK/bin/goplz"
+fi
+if [ -z "${GOPLS:-}" ]; then
+	GOBIN="$WORK/bin" go install "golang.org/x/tools/gopls@$GOPLS_VERSION"
+	GOPLS="$WORK/bin/gopls"
+fi
+export GOPLZ GOPLS
+
+# Two checkouts of the same tag: the second stands for another worktree.
+git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "$WS"
+git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "$WS2"
+(cd "$WS" && go mod download)
+
+stop_daemons() {
+	for sock in "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.sock; do
+		[ -S "$sock" ] || continue
+		pid=$(ss -xlpn | grep -F "$sock" | grep -o 'pid=[0-9]*' | head -n 1 | cut -d= -f2)
+		if [ -n "$pid" ]; then kill "$pid"; fi
+	done
+	sleep 1
+}
+
+bench() {
+	"$WORK/bin/lspbench" run -plan "$BENCH/plans/$1.json" -out "$OUT/$2.jsonl" 2>>"$OUT/$2.stderr"
+}
+
+# Each server runs its plan twice. The first run fills the caches; the
+# numbers come from the second run.
+bench gopls gopls-cold
+bench gopls gopls
+bench gopls-first gopls-first
+bench goplz goplz-cold
+stop_daemons
+bench goplz goplz
+stop_daemons
+bench goplz-first goplz-first
+stop_daemons
+
+echo "date: $(date -u +%Y-%m-%d)"
+echo "machine: $(grep -m 1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//'), $(nproc) threads, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -sr)"
+echo "go: $(go version)"
+echo "gopls: $("$GOPLS" version | head -n 1)"
+echo "goplz: $("$GOPLZ" version)"
+echo "workspace: golang.org/x/tools $TOOLS_TAG, $(find "$WS" -name '*.go' -not -path "$WS/gopls/*" | wc -l) Go files in the module"
+echo
+"$WORK/bin/lspbench" report "$OUT/gopls.jsonl" "$OUT/gopls-first.jsonl" "$OUT/goplz.jsonl" "$OUT/goplz-first.jsonl"
+"$WORK/bin/lspbench" compare "$OUT/gopls-results.jsonl" "$OUT/goplz-results.jsonl"
