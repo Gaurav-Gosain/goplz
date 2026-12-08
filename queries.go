@@ -54,6 +54,8 @@ func (s *server) graphFor(path string) (*graph, error) {
 		root = s.cfg.Shared.rootOf(s.cfg.Env, dir)
 		s.roots[path] = root
 	}
+	end := s.progress("Loading the workspace", root)
+	defer end()
 	return s.graphAt(root, s.overlayFile(), s.dirtyDocs())
 }
 

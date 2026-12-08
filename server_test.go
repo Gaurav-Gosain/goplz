@@ -23,6 +23,9 @@ type client struct {
 	resp  map[string]chan *message
 	diags map[string][]map[string]any
 	dch   chan struct{}
+	// progress holds the work done progress the server sent: "create" and
+	// the kinds of $/progress values.
+	progress []string
 }
 
 func startServer(t *testing.T, env []string) *client {
@@ -68,6 +71,18 @@ func (c *client) readLoop(cr io.Reader) {
 			m, err := r.read()
 			if err != nil {
 				return
+			}
+			if m.Method == "window/workDoneProgress/create" || m.Method == "$/progress" {
+				var p struct{ Value struct{ Kind string } }
+				_ = json.Unmarshal(m.Params, &p)
+				kind := p.Value.Kind
+				if m.Method != "$/progress" {
+					kind = "create"
+				}
+				c.mu.Lock()
+				c.progress = append(c.progress, kind)
+				c.mu.Unlock()
+				continue
 			}
 			if m.Method == "textDocument/publishDiagnostics" {
 				var p struct {

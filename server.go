@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -137,6 +138,7 @@ type doc struct {
 type server struct {
 	cfg        Config
 	out        *writer
+	workDone   atomic.Bool // the client takes work done progress
 	mu         sync.Mutex
 	docs       map[string]*doc
 	metas      map[string]*pkgMeta // by file
@@ -239,12 +241,18 @@ func (s *server) handle(m *message) {
 	switch m.Method {
 	case "initialize":
 		var ip struct {
+			Capabilities struct {
+				Window struct {
+					WorkDoneProgress bool `json:"workDoneProgress"`
+				} `json:"window"`
+			} `json:"capabilities"`
 			RootURI          string `json:"rootUri"`
 			WorkspaceFolders []struct {
 				URI string `json:"uri"`
 			} `json:"workspaceFolders"`
 		}
 		_ = json.Unmarshal(m.Params, &ip)
+		s.workDone.Store(ip.Capabilities.Window.WorkDoneProgress)
 		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
 			ip.RootURI = ip.WorkspaceFolders[0].URI
 		}
@@ -662,10 +670,12 @@ func (s *server) checkedFor(path string) (*checked, error) {
 	skey := string(h.Sum(nil))
 	c := s.cfg.Shared.check(skey)
 	if c == nil {
+		end := s.progress("Loading "+meta.Path, "go list and type check")
 		r.mu.Lock()
 		c = check(r, meta, s.source, bodies, false)
 		c.realm = r
 		r.mu.Unlock()
+		end()
 		if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
 			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
 		}
