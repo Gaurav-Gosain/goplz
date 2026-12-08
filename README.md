@@ -44,12 +44,14 @@ the index was still building.
 - Formatting (gofmt) and organize imports.
 - Inlay hints: parameter names at calls and the types of variables that :=
   and range declare.
+- Semantic tokens: names classified by the type check, plus keywords,
+  comments, strings and numbers.
 - Code actions: add a missing import, remove an unused import, fill a struct
   literal, and the suggested fixes of the analyzers.
 - Rename of objects declared in the workspace.
 
-Not yet supported: workspace-wide diagnostics, go.mod and go.work files,
-semantic tokens, call and type hierarchy, and Windows.
+Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
+and type hierarchy, and Windows.
 
 ## Install
 

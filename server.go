@@ -326,6 +326,11 @@ func (s *server) handle(m *message) {
 				"completionProvider":      map[string]any{"triggerCharacters": []string{"."}},
 				"codeActionProvider":      map[string]any{"codeActionKinds": codeActionKinds},
 				"inlayHintProvider":       true,
+				"semanticTokensProvider": map[string]any{
+					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
+					"full":   true,
+					"range":  true,
+				},
 			},
 			"serverInfo": map[string]any{"name": "goplz"},
 		}, nil)
@@ -502,6 +507,20 @@ func (s *server) handle(m *message) {
 		_ = json.Unmarshal(m.Params, &ip)
 		s.mu.Lock()
 		res, err := s.inlayHints(path, ip.Range)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/semanticTokens/full":
+		s.mu.Lock()
+		res, err := s.semanticTokens(path, 0, -1)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/semanticTokens/range":
+		var rp struct {
+			Range lspRange `json:"range"`
+		}
+		_ = json.Unmarshal(m.Params, &rp)
+		s.mu.Lock()
+		res, err := s.semanticTokens(path, rp.Range.Start.Line, rp.Range.End.Line)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
