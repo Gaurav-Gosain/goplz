@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,7 +94,12 @@ func (c *client) readLoop(cr io.Reader) {
 				c.mu.Lock()
 				c.diags[uriPath(p.URI)] = p.Diagnostics
 				c.mu.Unlock()
-				c.dch <- struct{}{}
+				// A wake-up for waitDiags; a full buffer already holds one, and
+				// a test that never waits must not stall the reader.
+				select {
+				case c.dch <- struct{}{}:
+				default:
+				}
 				continue
 			}
 			c.mu.Lock()
@@ -124,7 +130,7 @@ func (c *client) call(method string, params any) json.RawMessage {
 		}
 		return m.Result
 	case <-time.After(2 * time.Minute):
-		c.t.Fatalf("%s: no response", method)
+		c.t.Fatalf("%s: no response\n%s", method, goroutines())
 	}
 	return nil
 }
@@ -146,7 +152,7 @@ func (c *client) callErr(method string, params any) string {
 		}
 		return ""
 	case <-time.After(2 * time.Minute):
-		c.t.Fatalf("%s: no response", method)
+		c.t.Fatalf("%s: no response\n%s", method, goroutines())
 	}
 	return ""
 }
@@ -366,4 +372,11 @@ func countLists(t *testing.T) func(dir string) int32 {
 		defer mu.Unlock()
 		return n[dir]
 	}
+}
+
+// goroutines returns the stacks of all goroutines, for a request that hangs.
+func goroutines() string {
+	var b strings.Builder
+	_ = pprof.Lookup("goroutine").WriteTo(&b, 1)
+	return b.String()
 }
