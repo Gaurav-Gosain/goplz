@@ -121,11 +121,51 @@ func compare(a, b map[string]string) int {
 			same++
 			continue
 		}
-		fmt.Printf("differ: %s\n  a: %s\n  b: %s\n", k, a[k], b[k])
+		fmt.Printf("differ: %s\n", short(k))
+		printDiff(a[k], b[k])
 	}
 	fmt.Printf("%d of %d queries give the same answer\n", same, len(keys))
 	if same != len(keys) {
 		return 1
 	}
 	return 0
+}
+
+// printDiff prints what only a and only b answered: the locations of a
+// location result (at most 5 of each), or both hover lines.
+func printDiff(a, b string) {
+	if !strings.HasPrefix(a, "file://") && !strings.HasPrefix(b, "file://") {
+		fmt.Printf("  a: %s\n  b: %s\n", a, b)
+		return
+	}
+	as, bs := strings.Fields(a), strings.Fields(b)
+	for _, side := range []struct {
+		name       string
+		have, miss []string
+	}{{"only a", as, bs}, {"only b", bs, as}} {
+		var only []string
+		for _, l := range side.have {
+			if !slices.Contains(side.miss, l) {
+				only = append(only, short(l))
+			}
+		}
+		if len(only) == 0 {
+			continue
+		}
+		more := ""
+		if len(only) > 5 {
+			more = fmt.Sprintf(" and %d more", len(only)-5)
+			only = only[:5]
+		}
+		fmt.Printf("  %s (%d of %d): %s%s\n", side.name, len(only), len(side.have), strings.Join(only, " "), more)
+	}
+}
+
+// short removes the file:// scheme and the workspace directory ($WS).
+func short(s string) string {
+	s = strings.ReplaceAll(s, "file://", "")
+	if ws := os.Getenv("WS"); ws != "" {
+		s = strings.ReplaceAll(s, ws+"/", "")
+	}
+	return s
 }

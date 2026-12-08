@@ -71,11 +71,12 @@ bench goplz-first goplz-first
 stop_daemons
 
 echo "date: $(date -u +%Y-%m-%d)"
-echo "machine: $(grep -m 1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//'), $(nproc) threads, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -sr)"
+echo "machine: $(grep -m 1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//'), $(grep -c ^processor /proc/cpuinfo) threads ($(nproc) usable), $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -sr)"
 echo "go: $(go version)"
 echo "gopls: $("$GOPLS" version | head -n 1)"
 echo "goplz: $("$GOPLZ" version)"
 echo "workspace: golang.org/x/tools $TOOLS_TAG, $(find "$WS" -name '*.go' -not -path "$WS/gopls/*" | wc -l) Go files in the module"
 echo
 "$WORK/bin/lspbench" report "$OUT/gopls.jsonl" "$OUT/gopls-first.jsonl" "$OUT/goplz.jsonl" "$OUT/goplz-first.jsonl"
-"$WORK/bin/lspbench" compare "$OUT/gopls-results.jsonl" "$OUT/goplz-results.jsonl"
+# Different answers are a result, not a failed run.
+"$WORK/bin/lspbench" compare "$OUT/gopls-results.jsonl" "$OUT/goplz-results.jsonl" || true

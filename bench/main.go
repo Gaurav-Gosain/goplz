@@ -314,7 +314,12 @@ func (c *conn) quiet(q, max time.Duration, minpub, pid int) (time.Duration, bool
 		idle := len(c.active) == 0 && time.Since(c.last) >= q && c.ndiag >= minpub && cpuIdle
 		c.mu.Unlock()
 		if idle {
-			return time.Since(start) - q, true
+			// Already quiet at the start: report 0, not a negative time.
+			d := time.Since(start) - q
+			if d < 0 {
+				d = 0
+			}
+			return d, true
 		}
 		if time.Since(start) > max {
 			return time.Since(start), false
