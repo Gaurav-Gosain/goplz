@@ -17,3 +17,25 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -count=1 ./...
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "These files need gofmt:"; echo "$out"; exit 1; fi
+      - name: go vet (darwin)
+        run: GOOS=darwin go vet ./...
+      - name: bench
+        working-directory: bench
+        run: |
+          go mod tidy -diff
+          go vet ./...
+          go build ./...
+      - name: staticcheck
+        working-directory: bench
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
