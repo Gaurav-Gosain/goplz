@@ -5,12 +5,15 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/Gaurav-Gosain/goplz"
@@ -47,6 +50,9 @@ func run(args []string) int {
 				Log:     log.Printf,
 			}))
 		case "version", "-version", "--version":
+			if slices.Contains(args[1:], "-json") {
+				return versionJSON()
+			}
 			fmt.Println("goplz", versionString())
 			return 0
 		case "help", "-h", "-help", "--help":
@@ -111,6 +117,23 @@ func versionString() string {
 		return bi.Main.Version
 	}
 	return "(devel)"
+}
+
+// versionJSON prints the version in the form of gopls version -json, which
+// editor extensions (the VS Code Go extension) parse.
+func versionJSON() int {
+	type module struct{ Path, Version string }
+	v := struct {
+		GoVersion string
+		Path      string
+		Main      module
+	}{runtime.Version(), "github.com/Gaurav-Gosain/goplz/cmd/goplz", module{"github.com/Gaurav-Gosain/goplz", versionString()}}
+	b, err := json.MarshalIndent(v, "", "	")
+	if err != nil {
+		return fail("goplz version", err)
+	}
+	fmt.Println(string(b))
+	return 0
 }
 
 func fail(what string, err error) int {
