@@ -1,0 +1,52 @@
+[
+ {
+  "op": "start",
+  "name": "smoke",
+  "cmd": [
+   "$GOPLZ"
+  ],
+  "root": "$WS"
+ },
+ {
+  "op": "init",
+  "s": "smoke",
+  "root": "$WS"
+ },
+ {
+  "op": "open",
+  "s": "smoke",
+  "files": [
+   "main.go"
+  ]
+ },
+ {
+  "op": "quiet",
+  "s": "smoke",
+  "ms": 1000,
+  "max": 120000,
+  "minpub": 1
+ },
+ {
+  "op": "dumpdiags",
+  "s": "smoke",
+  "out": "$OUT/smoke-diags.json"
+ },
+ {
+  "op": "queries",
+  "s": "smoke",
+  "files": [
+   "main.go"
+  ],
+  "per": 4,
+  "methods": [
+   "textDocument/definition",
+   "textDocument/hover"
+  ],
+  "repeat": 1,
+  "out": "$OUT/smoke-results.jsonl"
+ },
+ {
+  "op": "close",
+  "s": "smoke"
+ }
+]
