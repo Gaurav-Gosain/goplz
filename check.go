@@ -338,6 +338,9 @@ type checked struct {
 	sizes  types.Sizes
 	timing struct{ parse, list, check time.Duration }
 	realm  *realm // the realm it was checked against
+	// fileNames holds the names that the file scopes of slimmed files
+	// declare (see slim).
+	fileNames map[string]bool
 }
 
 // source returns the text of a file: the open document or the file on disk.
@@ -428,12 +431,68 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	}
 	tCheck := time.Now()
 	c.pkg, _ = conf.Check(meta.Path, c.fset, files, c.info)
+	if !full {
+		c.slim()
+	}
 	c.timing.check = time.Since(tCheck)
 	c.timing.parse = tParse.Sub(t0)
 	return c
 }
 
 func (c *checked) add(d diag) { c.diags[d.File] = append(c.diags[d.File], d) }
+
+// slim drops what a check keeps of the files without bodies once the type
+// check is done: their syntax trees and their entries in the type info.
+// Queries only resolve identifiers in files with bodies (the open
+// documents); objects of the other files keep their positions, and
+// references to package-level objects come from the index. For a big
+// package this is most of the heap of a check.
+func (c *checked) slim() {
+	if len(c.bodies) == len(c.files) {
+		return
+	}
+	body := func(p token.Pos) bool {
+		f := c.fset.File(p)
+		return f != nil && c.bodies[f.Name()]
+	}
+	for path, af := range c.files {
+		if c.bodies[path] {
+			continue
+		}
+		// Names that file scopes declare (imports), for renameConflict.
+		if fs := c.info.Scopes[af]; fs != nil {
+			if c.fileNames == nil {
+				c.fileNames = map[string]bool{}
+			}
+			for _, n := range fs.Names() {
+				c.fileNames[n] = true
+			}
+		}
+		delete(c.files, path)
+	}
+	c.list = nil
+	c.info.Defs = keepIn(c.info.Defs, body)
+	c.info.Uses = keepIn(c.info.Uses, body)
+	c.info.Selections = keepIn(c.info.Selections, body)
+	c.info.Scopes = keepIn(c.info.Scopes, body)
+	c.info.Implicits = keepIn(c.info.Implicits, body)
+	c.info.Instances = keepIn(c.info.Instances, body)
+}
+
+// keepIn returns the entries of m at positions where in holds, in a new map:
+// a Go map does not shrink when entries are deleted.
+func keepIn[K interface {
+	comparable
+	ast.Node
+}, V any](m map[K]V, in func(token.Pos) bool) map[K]V {
+	out := make(map[K]V, len(m)/2)
+	for k, v := range m {
+		if in(k.Pos()) {
+			out[k] = v
+		}
+	}
+	return out
+}
 
 // diagAt makes a diagnostic at a 1-based line and byte column; it covers
 // the identifier or token that starts there.

@@ -793,10 +793,14 @@ func renameConflict(c *checked, obj types.Object, newName string) error {
 			return fmt.Errorf("renaming %s to %s conflicts with %s", obj.Name(), newName, types.ObjectString(o, nil))
 		}
 		if sc == obj.Pkg().Scope() {
+			conflict := c.fileNames[newName]
 			for _, f := range c.files {
 				if fs := c.info.Scopes[f]; fs != nil && fs.Lookup(newName) != nil {
-					return fmt.Errorf("renaming %s to %s conflicts with an import of that name", obj.Name(), newName)
+					conflict = true
 				}
+			}
+			if conflict {
+				return fmt.Errorf("renaming %s to %s conflicts with an import of that name", obj.Name(), newName)
 			}
 		}
 	}
