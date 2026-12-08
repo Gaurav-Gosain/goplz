@@ -644,6 +644,23 @@ func runCmd(args []string) {
 			}
 			c.mu.Unlock()
 			emit(map[string]any{"ev": "quiet", "s": s.S, "ms": d.Milliseconds(), "ok": ok, "diag_files": nf, "diags": nd, "publishes": c.ndiag})
+			// Each diagnostic published so far, so two servers can be compared.
+			c.mu.Lock()
+			for u, raw := range c.diags {
+				var arr []struct {
+					Range struct {
+						Start struct{ Line int }
+					}
+					Severity int
+					Source   string
+					Message  string
+				}
+				json.Unmarshal(raw, &arr)
+				for _, x := range arr {
+					emit(map[string]any{"ev": "diag", "s": s.S, "file": strings.TrimPrefix(u, "file://"), "line": x.Range.Start.Line + 1, "severity": x.Severity, "source": x.Source, "msg": trunc(x.Message, 200)})
+				}
+			}
+			c.mu.Unlock()
 		case "queries":
 			c := conns[s.S]
 			var files []string

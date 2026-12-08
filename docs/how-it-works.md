@@ -53,6 +53,14 @@ file of the workspace modules. For a changed Go file, it compares the package
 clause, the build constraints and the imports. It runs `go list` again only
 when one of these changed.
 
+## Known differences from gopls
+
+- Implementation searches all standard library packages. gopls searches only
+  the packages that the workspace depends on. So goplz can list more types,
+  for example a type in os/signal for an interface of package context.
+- Hover on a promoted field or method does not add the note that gopls adds,
+  such as `// through *Package`.
+
 ## What goplz does not do
 
 goplz does not run analyses on the whole workspace. For packages that are

@@ -39,6 +39,7 @@ func report(path string) error {
 	var methods []string
 	var start, first float64 = -1, -1
 	quiet := false
+	var diags []string
 	fmt.Printf("# %s\n\n", path)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<26)
@@ -100,12 +101,24 @@ func report(path string) error {
 				parts = append(parts, fmt.Sprintf("%s %v ms", k, ms[k]))
 			}
 			fmt.Printf("signature change, %v: %s\n", ev["phase"], strings.Join(parts, ", "))
+		case "diag":
+			sf, _ := ev["severity"].(float64)
+			sev := map[float64]string{1: "error", 2: "warning", 3: "info", 4: "hint"}[sf]
+			diags = append(diags, fmt.Sprintf("%s %s:%v [%s %v] %v", ev["s"], short(fmt.Sprint(ev["file"])), ev["line"], sev, ev["source"], ev["msg"]))
 		case "fatal":
 			fmt.Printf("fatal: %v\n", ev["err"])
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return err
+	}
+	if len(diags) > 0 {
+		slices.Sort(diags)
+		diags = slices.Compact(diags)
+		fmt.Printf("diagnostics at quiet (%d):\n", len(diags))
+		for _, d := range diags {
+			fmt.Println("  " + d)
+		}
 	}
 	// The time to the first answer means something only in a plan that
 	// queries at once, without waiting for the server to be quiet.

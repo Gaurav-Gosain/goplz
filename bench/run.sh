@@ -45,6 +45,13 @@ git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "
 git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "$WS2"
 (cd "$WS" && go mod download)
 
+# keep_logs copies the daemon logs to $OUT/NAME-daemon.log.
+keep_logs() {
+	for log in "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log; do
+		if [ -f "$log" ]; then cat "$log" >> "$OUT/$1-daemon.log"; fi
+	done
+}
+
 stop_daemons() {
 	for sock in "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.sock; do
 		[ -S "$sock" ] || continue
@@ -64,10 +71,15 @@ bench gopls gopls-cold
 bench gopls gopls
 bench gopls-first gopls-first
 bench goplz goplz-cold
+keep_logs goplz-cold
 stop_daemons
+rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
 bench goplz goplz
+keep_logs goplz
 stop_daemons
+rm -f "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log
 bench goplz-first goplz-first
+keep_logs goplz-first
 stop_daemons
 
 echo "date: $(date -u +%Y-%m-%d)"
