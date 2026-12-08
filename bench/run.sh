@@ -94,7 +94,7 @@ echo "date: $(date -u +%Y-%m-%d)"
 echo "machine: $(grep -m 1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//'), $(grep -c ^processor /proc/cpuinfo) threads ($(nproc) usable), $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -sr)"
 echo "go: $(go version)"
 if [ $gopls = 1 ]; then echo "gopls: $("$GOPLS" version | head -n 1)"; fi
-if [ $goplz = 1 ]; then echo "goplz: $("$GOPLZ" version)"; fi
+if [ $goplz = 1 ]; then echo "goplz: $("$GOPLZ" version), $(wc -c < "$GOPLZ" | tr -d ' ') bytes"; fi
 echo "workspace: golang.org/x/tools $TOOLS_TAG, $(find "$WS" -name '*.go' -not -path "$WS/gopls/*" | wc -l) Go files in the module"
 echo
 for f in gopls gopls-first goplz goplz-first; do
