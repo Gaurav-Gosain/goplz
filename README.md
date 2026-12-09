@@ -52,8 +52,8 @@ the index was still building.
   from the body of the function.
 - Rename of objects declared in the workspace.
 
-Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
-and type hierarchy, and Windows.
+Not yet supported: workspace-wide diagnostics, go.mod and go.work files, type
+hierarchy, and Windows.
 
 ## Install
 
