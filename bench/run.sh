@@ -49,20 +49,37 @@ git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "
 git clone -q --depth 1 --branch "$TOOLS_TAG" https://go.googlesource.com/tools "$WS2"
 (cd "$WS" && go mod download)
 
-# keep_logs copies the daemon logs to $OUT/NAME-daemon.log.
+# daemons prints the pids of the goplz daemons of this run.
+daemons() {
+	pgrep -f -- "-daemon $XDG_RUNTIME_DIR/" || true
+}
+
+# keep_logs copies the daemon logs to $OUT/NAME-daemon.log and records the
+# daemons that run. One plan must use one daemon.
 keep_logs() {
 	for log in "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.log; do
 		if [ -f "$log" ]; then cat "$log" >> "$OUT/$1-daemon.log"; fi
 	done
+	pids=$(daemons)
+	echo "$1: daemons $(echo "$pids" | tr '\n' ' ')" | tee -a "$OUT/daemons.txt"
 }
 
+# stop_daemons stops every goplz daemon of this run and fails if one stays.
 stop_daemons() {
-	for sock in "$XDG_RUNTIME_DIR"/goplz-*/lsp-*.sock; do
-		[ -S "$sock" ] || continue
-		pid=$(ss -xlpn | grep -F "$sock" | grep -o 'pid=[0-9]*' | head -n 1 | cut -d= -f2)
-		if [ -n "$pid" ]; then kill "$pid"; fi
+	pids=$(daemons)
+	[ -n "$pids" ] || return 0
+	# shellcheck disable=SC2086 # one argument per pid
+	kill $pids 2>/dev/null || true
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		alive=
+		for p in $pids; do
+			if kill -0 "$p" 2>/dev/null; then alive="$alive $p"; fi
+		done
+		[ -n "$alive" ] || return 0
+		sleep 1
 	done
-	sleep 1
+	echo "run.sh: goplz daemon$alive did not stop 10 s after SIGTERM" >&2
+	exit 3
 }
 
 bench() {
