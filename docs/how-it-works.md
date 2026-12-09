@@ -60,6 +60,8 @@ when one of these changed.
   for example a type in os/signal for an interface of package context.
 - Hover on a promoted field or method does not add the note that gopls adds,
   such as `// through *Package`.
+- Call hierarchy on a builtin function, such as append or len, gives no
+  item. gopls gives an item with no incoming or outgoing calls.
 
 ## What goplz does not do
 
