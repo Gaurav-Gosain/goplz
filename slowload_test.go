@@ -36,9 +36,16 @@ func TestSlowLoadLeavesOtherSessions(t *testing.T) {
 	// runs, waits until release.
 	release := make(chan struct{})
 	var waiting atomic.Int32
-	aDir := filepath.Dir(aFile)
+	// The paths compare resolved: TMPDIR can be a symbolic link.
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	aDir := real(filepath.Dir(aFile))
 	hook := func(d string, args []string) {
-		if d == aDir && slices.Contains(args, "-export") {
+		if real(d) == aDir && slices.Contains(args, "-export") {
 			waiting.Add(1)
 			<-release
 		}
