@@ -92,3 +92,64 @@ func TestCallHierarchy(t *testing.T) {
 		t.Errorf("outgoing calls of Mid, closed: %s", g)
 	}
 }
+
+// Incoming calls of a standard library function are the calls in the
+// workspace, as in gopls: the item's file lies outside the workspace.
+func TestIncomingCallsOfStdFunction(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const aSrc = "package a\n\nimport \"strings\"\n\nfunc Leaf() string { return strings.ToUpper(\"x\") }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aSrc,
+	})
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile := filepath.Join(dir, "a", "a.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aSrc}})
+	var items []callItem
+	_ = json.Unmarshal(c.call("textDocument/prepareCallHierarchy", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": find(t, aSrc, "ToUpper", 0, 0)}), &items)
+	if len(items) != 1 || items[0].Name != "ToUpper" {
+		t.Fatalf("prepare ToUpper: %+v", items)
+	}
+	var in []incomingCall
+	_ = json.Unmarshal(c.call("callHierarchy/incomingCalls", map[string]any{"item": items[0]}), &in)
+	if len(in) != 1 || in[0].From.Name != "Leaf" || uriPath(in[0].From.URI) != aFile {
+		t.Errorf("incoming calls of strings.ToUpper: %+v", in)
+	}
+}
+
+// Every request gets a response, on a builtin and where nothing resolves:
+// a client waits for each one.
+func TestEveryRequestReplies(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const aSrc = "package a\n\n// A comment.\nfunc F(s []int) []int {\n\treturn append(s, 1)\n}\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aSrc,
+	})
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	aFile := filepath.Join(dir, "a", "a.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aSrc}})
+	td := map[string]any{"uri": pathURI(aFile)}
+	methods := []string{"textDocument/hover", "textDocument/definition", "textDocument/typeDefinition",
+		"textDocument/references", "textDocument/implementation", "textDocument/documentHighlight",
+		"textDocument/prepareCallHierarchy", "textDocument/signatureHelp", "textDocument/completion",
+		"textDocument/prepareRename"}
+	for _, at := range []lspPos{find(t, aSrc, "append", 0, 0), find(t, aSrc, "comment", 0, 0), {0, 0}} {
+		for _, m := range methods {
+			params := map[string]any{"textDocument": td, "position": at}
+			if m == "textDocument/references" {
+				params["context"] = map[string]any{"includeDeclaration": true}
+			}
+			c.callErr(m, params) // fails the test after 2 minutes without a reply
+		}
+	}
+	item := callItem{Name: "append", URI: pathURI(aFile), Range: lspRange{find(t, aSrc, "append", 0, 0), find(t, aSrc, "append", 0, 6)}}
+	item.SelectionRange = item.Range
+	for _, m := range []string{"callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"} {
+		c.callErr(m, map[string]any{"item": item})
+	}
+}

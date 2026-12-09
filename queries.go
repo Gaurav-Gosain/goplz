@@ -486,7 +486,7 @@ func (s *server) references(path string, pos lspPos, includeDecl bool) (any, err
 		localRefs(c, obj, includeDecl, b)
 		return b.result(), nil
 	}
-	g, err := s.graphFor(path)
+	g, err := s.refGraph(path)
 	if err != nil {
 		return nil, err
 	}
@@ -921,4 +921,18 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 		}
 		return idxs, derr
 	}
+}
+
+// refGraph is the graph that references to an object declared in path are
+// searched in. For a file outside the workspace (the standard library, the
+// module cache) it is the workspace graph, as for a call hierarchy item
+// there: the graph of the file itself has none of the workspace packages.
+func (s *server) refGraph(path string) (*graph, error) {
+	if s.wsRoot != "" {
+		if rel, err := filepath.Rel(s.wsRoot, path); err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			root := s.cfg.Shared.rootOf(s.cfg.Env, s.wsRoot)
+			return s.graphAt(root, s.overlayFile(), s.dirtyDocs())
+		}
+	}
+	return s.graphFor(path)
 }
