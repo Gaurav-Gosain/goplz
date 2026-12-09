@@ -31,6 +31,12 @@ chmod 700 "$WORK/run"
 # Private runtime and cache directories: the goplz daemon, its sockets and
 # its index, and the gopls file cache, all start empty.
 export XDG_RUNTIME_DIR="$WORK/run" XDG_CACHE_HOME="$WORK/cache" GOPLSCACHE="$WORK/cache/gopls"
+# goplz puts its socket in /tmp, shared with other daemons, when this path is too long.
+sock="$XDG_RUNTIME_DIR/goplz-$(id -u)/lsp-0123456789abcdef.sock"
+if [ ${#sock} -gt 103 ]; then
+	echo "run.sh: WORKDIR is too long for a private daemon socket. Use a shorter path." >&2
+	exit 2
+fi
 export WS="$WORK/tools" WS2="$WORK/tools2" OUT="$WORK/out"
 
 (cd "$BENCH" && go build -o "$WORK/bin/lspbench" .)
