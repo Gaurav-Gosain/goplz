@@ -93,7 +93,7 @@ func TestUnimportedCompletion(t *testing.T) {
 	// A stale graph: completion answers without the go list of the
 	// workspace, which runs in the background (held here until the end).
 	release := make(chan struct{})
-	hook := func(d string) {
+	hook := func(d string, _ []string) {
 		if realDir(d) == realDir(dir) {
 			<-release
 		}
