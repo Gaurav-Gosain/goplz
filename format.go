@@ -289,7 +289,9 @@ func groupImports(src []byte) []byte {
 		return src
 	}
 	body := s[start : start+end]
-	if strings.Contains(body, "//") || strings.Contains(body, "/*") {
+	// Groups that the file already has stay, as goimports keeps them: only
+	// a block of one group is split into standard library and the rest.
+	if strings.Contains(body, "//") || strings.Contains(body, "/*") || strings.Contains(body, "\n\n") {
 		return src
 	}
 	var std, other []string

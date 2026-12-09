@@ -53,3 +53,28 @@ func TestFormattingOrganizeImports(t *testing.T) {
 		t.Errorf("organize imports:\n%s\nwant the import block\n%s", got, want)
 	}
 }
+
+// Organize imports keeps the groups that a file already has, as goimports
+// does: a file whose imports are in order needs no edit.
+func TestOrganizeImportsKeepsGroups(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const src = "package b\n\nimport (\n\t\"strings\"\n\n\t\"example.com/m/a\"\n\n\t\"example.com/m/c\"\n)\n\nvar X = strings.ToUpper(a.Hello() + c.Name)\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": "package a\n\nfunc Hello() string { return \"hi\" }\n",
+		"c/c.go": "package c\n\nconst Name = \"c\"\n",
+		"b/b.go": src,
+	})
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	bFile := filepath.Join(dir, "b", "b.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "languageId": "go", "version": 1, "text": src}})
+	var acts []codeAction
+	_ = json.Unmarshal(c.call("textDocument/codeAction", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}, "range": lspRange{}, "context": map[string]any{"only": []string{"source.organizeImports"}, "diagnostics": []any{}}}), &acts)
+	for _, a := range acts {
+		if es := a.Edit.Changes[pathURI(bFile)]; len(es) > 0 {
+			t.Errorf("organize imports changes a file in order:\n%s", apply(t, src, es))
+		}
+	}
+}
