@@ -280,6 +280,16 @@ type tdParams struct {
 	} `json:"contentChanges"`
 }
 
+// guard, deferred first in a goroutine or timer callback of a session,
+// logs a panic there instead of letting it end the daemon and every session
+// in it. A lock the panicking code held stays held, so this session may
+// stall, but the other sessions go on.
+func (s *server) guard(what string) {
+	if e := recover(); e != nil {
+		s.cfg.Log("panic in %s: %v\n%s", what, e, debug.Stack())
+	}
+}
+
 func (s *server) handle(m *message) {
 	defer func() {
 		if e := recover(); e != nil {
@@ -808,7 +818,10 @@ func (s *server) schedule(path string, delay time.Duration, withWorker bool) {
 	if t := s.timers[path]; t != nil {
 		t.Stop()
 	}
-	s.timers[path] = time.AfterFunc(delay, func() { s.diagnose(path, withWorker) })
+	s.timers[path] = time.AfterFunc(delay, func() {
+		defer s.guard("diagnose " + path)
+		s.diagnose(path, withWorker)
+	})
 }
 
 // scheduleWorker runs the whole-package check of path's package after
@@ -825,6 +838,7 @@ func (s *server) scheduleWorker(path string, delay time.Duration, importers bool
 	}
 	s.pendingImp[path] = importers
 	s.timers[k] = time.AfterFunc(delay, func() {
+		defer s.guard("worker check of " + path)
 		s.mu.Lock()
 		imp := s.pendingImp[path]
 		delete(s.pendingImp, path)
@@ -869,9 +883,24 @@ func (s *server) diagnose(path string, withWorker bool) {
 // runWorker checks metas in a worker process and publishes the results;
 // then, when set, runs after the results are in (or the run failed).
 func (s *server) runWorker(metas []*pkgMeta, then func()) {
+	// A package whose files the build excludes lists no files: there is
+	// nothing for the worker to check.
+	file := ""
+	for _, m := range metas {
+		if len(m.Files) > 0 {
+			file = m.Files[0]
+			break
+		}
+	}
+	if file == "" {
+		if then != nil {
+			then()
+		}
+		return
+	}
 	s.mu.Lock()
 	r := s.getRealm()
-	req := CheckRequest{File: metas[0].Files[0], Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
+	req := CheckRequest{File: file, Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
 	if r.base != nil {
 		r.mu.Lock()
 		maps.Copy(req.Exports, r.exports)
@@ -900,6 +929,7 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 	}
 	s.mu.Unlock()
 	go func() {
+		defer s.guard("worker of " + metas[0].ID)
 		if then != nil {
 			defer then()
 		}

@@ -91,6 +91,7 @@ func (s *server) peekGraph(path string) *graph {
 	}
 	overlay, dirty := s.overlayFile(), s.dirtyDocs()
 	go func() {
+		defer s.guard("graph refresh of " + root)
 		if _, err := s.graphAt(root, overlay, dirty); err != nil {
 			s.cfg.Log("graph of %s: %v", root, err)
 		}
@@ -129,6 +130,7 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 		// The manifest records the files on disk: only a graph without
 		// unsaved documents matches it.
 		go func() {
+			defer s.guard("manifest of " + root)
 			nm := newManifest(g, env, si.hasher)
 			// Export listings that realms of this root made before the
 			// manifest existed.
@@ -323,6 +325,7 @@ func (s *server) indexes(g *graph, ids []string, full bool) (map[string]pkgSeg, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer s.guard("index")
 			res, err := run(IndexRequest{Env: s.cfg.Env, Overlays: overlays, Pkgs: part, DeclOnly: declOnly, Store: si.store.dir, Keys: keyOf})
 			mu.Lock()
 			defer mu.Unlock()
