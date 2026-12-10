@@ -26,6 +26,13 @@ a package. That data is many times larger than the source. goplz keeps it
 only for the packages of the files that you have open. To answer about the
 rest of the workspace, it reads the index.
 
+The packages that open files import come from export data, which the go
+command writes. Each workspace root, so each worktree, has its own set of
+imported packages, and the sessions of that root share it. The daemon drops
+the set of a root that no session used in 10 minutes. It also drops the least
+recently used sets when they hold more than 384 MiB of export data together.
+A session whose set was dropped loads a new one at its next request.
+
 ## Heavy work in short-lived workers
 
 Whole-package type checks and indexing run in worker processes: `goplz -check`

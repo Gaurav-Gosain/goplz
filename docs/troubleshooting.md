@@ -79,6 +79,17 @@ rm -rf ~/Library/Caches/goplz      # macOS
 pkill -f 'goplz -daemon'
 ```
 
+## The editor says that the server stopped
+
+An internal error in goplz ends only the session that had it. The daemon and
+the other sessions continue.
+
+1. Restart the language server in the editor. The new session reads its
+   state again and gives correct results.
+2. Search the daemon log for `panic in`. The lines after it show where the
+   error occurred.
+3. Report the problem with those lines.
+
 ## Report a problem
 
 Open an issue with the output of `goplz version`, `go version`, your
