@@ -179,9 +179,12 @@ type doc struct {
 }
 
 type server struct {
-	cfg        Config
-	out        *writer
-	workDone   atomic.Bool // the client takes work done progress
+	cfg      Config
+	out      *writer
+	workDone atomic.Bool // the client takes work done progress
+	// end closes when a panic ended the session (endSession).
+	end        chan struct{}
+	endOnce    sync.Once
 	mu         sync.Mutex
 	docs       map[string]*doc
 	metas      map[string]*pkgMeta // by file
@@ -238,21 +241,43 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, workerVer: map[string]map[string]int{}}
-	r := newReader(in)
+	s.end = make(chan struct{})
+	msgs, errc := make(chan *message), make(chan error, 1)
+	go func() {
+		r := newReader(in)
+		for {
+			m, err := r.read()
+			if err != nil {
+				errc <- err
+				return
+			}
+			select {
+			case msgs <- m:
+			case <-s.end:
+				return
+			}
+		}
+	}()
 	for {
-		m, err := r.read()
-		if err != nil {
+		select {
+		case <-s.end:
+			return errSessionEnded
+		case err := <-errc:
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
+		case m := <-msgs:
+			if m.Method == "exit" {
+				return nil
+			}
+			s.handle(m)
 		}
-		if m.Method == "exit" {
-			return nil
-		}
-		s.handle(m)
 	}
 }
+
+// errSessionEnded is what Serve returns when a panic ended the session.
+var errSessionEnded = errors.New("the session ended after an internal error; the editor starts a new one")
 
 func (s *server) reply(m *message, result any, err error) {
 	if !m.isRequest() {
@@ -281,13 +306,29 @@ type tdParams struct {
 }
 
 // guard, deferred first in a goroutine or timer callback of a session,
-// logs a panic there instead of letting it end the daemon and every session
-// in it. A lock the panicking code held stays held, so this session may
-// stall, but the other sessions go on.
+// keeps a panic there from ending the daemon and every session in it: it
+// logs the panic and ends only this session (endSession).
 func (s *server) guard(what string) {
 	if e := recover(); e != nil {
 		s.cfg.Log("panic in %s: %v\n%s", what, e, debug.Stack())
+		s.endSession()
 	}
+}
+
+// endSession ends the session after a panic. Its state may be half
+// updated, so it must not answer again; the editor starts a new session,
+// which builds its state from disk. The realm it shares with other sessions
+// may be half updated too, so it is marked stale, unless the panicking code
+// still holds the session lock (then the realm is out of reach, and the
+// panic came from code that only reads it).
+func (s *server) endSession() {
+	s.endOnce.Do(func() {
+		if s.mu.TryLock() {
+			s.dropRealm()
+			s.mu.Unlock()
+		}
+		close(s.end)
+	})
 }
 
 func (s *server) handle(m *message) {
@@ -295,6 +336,7 @@ func (s *server) handle(m *message) {
 		if e := recover(); e != nil {
 			s.cfg.Log("panic in %s: %v\n%s", m.Method, e, debug.Stack())
 			s.reply(m, nil, fmt.Errorf("internal error in %s: %v", m.Method, e))
+			s.endSession()
 		}
 	}()
 	var p tdParams

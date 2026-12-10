@@ -24,6 +24,7 @@ type client struct {
 	resp  map[string]chan *message
 	diags map[string][]map[string]any
 	dch   chan struct{}
+	gone  chan struct{} // closed when the server ends the session
 	// progress holds the work done progress the server sent: "create" and
 	// the kinds of $/progress values.
 	progress []string
@@ -44,7 +45,7 @@ func startServerWith(t *testing.T, cfg Config) *client {
 	}
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
-	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100)}
+	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100), gone: make(chan struct{})}
 	var done atomic.Bool
 	logf := func(f string, a ...any) {
 		if !done.Load() {
@@ -66,6 +67,7 @@ func startServerWith(t *testing.T, cfg Config) *client {
 }
 
 func (c *client) readLoop(cr io.Reader) {
+	defer close(c.gone)
 	{
 		r := newReader(cr)
 		for {

@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,20 +30,42 @@ func TestSaveOfExcludedFile(t *testing.T) {
 	c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": lspPos{2, 5}})
 }
 
-// A panic in a session's background work (here the worker) is logged and
-// ends neither the daemon nor the session: requests still get answers.
+// A panic in a session's background work (here the worker) ends that
+// session only: its state may be half updated. Another session goes on, and
+// a new session gives correct diagnostics.
 func TestPanicInBackgroundWorkIsContained(t *testing.T) {
 	env := testEnv(t)
-	const src = "package a\n\nfunc A() {}\n"
+	const src = "package a\n\nvar X int = \"s\"\n"
 	dir := writeTree(t, map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.22\n",
 		"a/a.go": src,
 	})
-	c := startServerWith(t, Config{Env: env, Worker: func(CheckRequest) (CheckResult, error) { panic("worker bug") }})
-	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	aFile := filepath.Join(dir, "a", "a.go")
-	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": src}})
-	c.notify("textDocument/didSave", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
-	time.Sleep(1500 * time.Millisecond) // the worker runs after the save
-	c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": lspPos{2, 5}})
+	open := func(c *client) {
+		c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": src}})
+	}
+	typeError := func(ds []map[string]any) bool {
+		for _, d := range ds {
+			if m, _ := d["message"].(string); strings.Contains(m, "cannot use") {
+				return true
+			}
+		}
+		return false
+	}
+	sh := NewShared()
+	bad := startServerWith(t, Config{Env: env, Shared: sh, Worker: func(CheckRequest) (CheckResult, error) { panic("worker bug") }})
+	other := startServerWith(t, Config{Env: env, Shared: sh})
+	open(bad)
+	open(other)
+	bad.notify("textDocument/didSave", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	select {
+	case <-bad.gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session with the panic did not end")
+	}
+	other.waitDiags(aFile, typeError)
+	fresh := startServerWith(t, Config{Env: env, Shared: sh})
+	open(fresh)
+	fresh.waitDiags(aFile, typeError)
 }
