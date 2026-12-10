@@ -47,7 +47,7 @@ func TestDaemonSessions(t *testing.T) {
 	envJSON, _ := json.Marshal(env)
 	session := func(hs string) (*client, net.Conn) {
 		conn := dialRaw(t, sock, hs)
-		c := &client{t: t, w: &writer{w: conn}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100)}
+		c := &client{t: t, w: &writer{w: conn}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100), gone: make(chan struct{})}
 		go c.readLoop(conn)
 		return c, conn
 	}
