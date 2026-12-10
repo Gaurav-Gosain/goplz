@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -686,7 +687,52 @@ func (s *server) baseRealm() *realm {
 		s.seedRealm(r)
 		sh.realms[k] = r
 	}
+	r.used.Store(time.Now().UnixNano())
+	sh.trimRealms(k)
 	return r
+}
+
+// sharedRealmBytes bounds the export data that the shared realms read: each
+// workspace root (every worktree of a module) has a realm with its own copy
+// of the imported packages. The importer reads export data lazily, so a
+// realm holds about a fifth of its export bytes in the heap (goplz itself:
+// 64 MB of export files, 12 MB of heap): 384 MiB is about 70 MB of heap,
+// one or two big realms beside the one in use. A var for tests.
+var sharedRealmBytes int64 = 384 << 20
+
+// realmIdle is how long a realm no session asked for stays.
+const realmIdle = 10 * time.Minute
+
+// trimRealms drops the least recently used realms other than keep while the
+// export data of all of them is above sharedRealmBytes. A session that had a
+// dropped realm gets a new one when it next asks. The caller holds sh.mu.
+func (sh *Shared) trimRealms(keep string) {
+	var total int64
+	keys := make([]string, 0, len(sh.realms))
+	for k, r := range sh.realms {
+		total += r.exportBytes.Load()
+		if k != keep {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(sh.realms[a].used.Load(), sh.realms[b].used.Load()) })
+	for _, k := range keys {
+		if total <= sharedRealmBytes {
+			break
+		}
+		total -= sh.realms[k].exportBytes.Load()
+		delete(sh.realms, k)
+	}
+}
+
+// dropIdleRealms drops the realms that no session asked for in idle; it
+// reports whether it dropped any.
+func (sh *Shared) dropIdleRealms(idle time.Duration) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	n := len(sh.realms)
+	maps.DeleteFunc(sh.realms, func(_ string, r *realm) bool { return time.Since(time.Unix(0, r.used.Load())) > idle })
+	return len(sh.realms) < n
 }
 
 // realmsOf returns the shared realms of a workspace root and environment.

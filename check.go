@@ -57,6 +57,11 @@ type realm struct {
 	// exportReads counts the export files read by the realm and its
 	// children (tests).
 	exportReads atomic.Int64
+	// exportBytes sums the sizes of the export files the realm read: the
+	// measure of its heap that bounds the shared realms (Shared.trimRealms).
+	exportBytes atomic.Int64
+	// used is when a session last asked for the realm (UnixNano).
+	used atomic.Int64
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
@@ -329,6 +334,9 @@ func (r *realm) readExport(path, file string) (*types.Package, error) {
 	p, err := gcexportdata.Read(rd, r.fset, r.pkgs, path)
 	if err != nil {
 		return nil, err
+	}
+	if fi, err := f.Stat(); err == nil {
+		r.exportBytes.Add(fi.Size())
 	}
 	r.read[path] = true
 	return p, nil

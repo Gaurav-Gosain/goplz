@@ -134,8 +134,11 @@ func ServeDaemon(cfg DaemonConfig) error {
 			mu.Lock()
 			idle := active == 0 && time.Since(last) > cfg.Idle
 			mu.Unlock()
-			if tick%60 == 0 && shared.dropIdle(checkIdle) {
-				debug.FreeOSMemory()
+			if tick%60 == 0 {
+				checks, realms := shared.dropIdle(checkIdle), shared.dropIdleRealms(realmIdle)
+				if checks || realms {
+					debug.FreeOSMemory()
+				}
 			}
 			if idle {
 				cfg.Log("idle for %v: exiting", cfg.Idle)
