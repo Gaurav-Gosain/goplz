@@ -186,7 +186,7 @@ func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 	si.graphs[k] = &graphEntry{g: g, man: m}
 	si.mu.Unlock()
 	if changed {
-		go m.save()
+		m.saveLater()
 	}
 	return g
 }

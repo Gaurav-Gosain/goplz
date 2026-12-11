@@ -290,6 +290,15 @@ func loadManifest(root, env string) *manifest {
 	return &m
 }
 
+// saves tracks the manifest writes that run beside the requests: the
+// daemon waits for them before it exits, and the tests before their cache
+// directory goes away. A bare "go m.save()" has no owner (see
+// TestNoUntrackedSaves).
+var saves sync.WaitGroup
+
+// saveLater writes m in the background.
+func (m *manifest) saveLater() { saves.Go(func() { _ = m.save() }) }
+
 // save writes m atomically; another daemon may read it at the same time.
 func (m *manifest) save() error {
 	p := manifestPath(m.Root, m.Env)

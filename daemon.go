@@ -151,6 +151,7 @@ func ServeDaemon(cfg DaemonConfig) error {
 		conn, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
+				saves.Wait()
 				return nil
 			}
 			return err

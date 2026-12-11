@@ -850,7 +850,7 @@ func (s *server) seedRealm(r *realm) {
 	}
 	r.listed = func(ls map[string]listed) {
 		if g, m := current(); m != nil && m.recordExports(g, disk(g), ls) {
-			go m.save()
+			m.saveLater()
 		}
 	}
 }

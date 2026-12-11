@@ -52,7 +52,9 @@ func startServerWith(t *testing.T, cfg Config) *client {
 			t.Logf(f, a...)
 		}
 	}
+	served := make(chan struct{})
 	go func() {
+		defer close(served)
 		cfg.NoMemoryLimit, cfg.Log = true, logf
 		_ = Serve(cfg, sr, sw)
 		_ = sw.Close()
@@ -62,6 +64,14 @@ func startServerWith(t *testing.T, cfg Config) *client {
 		done.Store(true)
 		_ = c.w.write(message{JSONRPC: "2.0", Method: "exit"})
 		_ = cw.Close()
+		// The session and its manifest writes end before the test's cache
+		// directory goes away.
+		select {
+		case <-served:
+		case <-time.After(10 * time.Second):
+			t.Errorf("the session did not end 10 s after exit")
+		}
+		saves.Wait()
 	})
 	return c
 }
