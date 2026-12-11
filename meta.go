@@ -3,6 +3,7 @@ package goplz
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,6 +86,33 @@ func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
 		return out.Bytes(), fmt.Errorf("go %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return out.Bytes(), nil
+}
+
+// errNoModule: go list cannot list a package outside a module.
+var errNoModule = errors.New("the file is outside a Go module: no go.mod is in its directory or above it")
+
+// inModule reports whether dir is in a module, a go.mod in dir or above it.
+// In GOPATH mode (GO111MODULE=off in env) every directory counts.
+func inModule(env []string, dir string) bool {
+	mode := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "GO111MODULE="); ok {
+			mode = v
+		}
+	}
+	if mode == "off" {
+		return true
+	}
+	for d := dir; ; {
+		if _, err := os.Stat(filepath.Join(d, "go.mod")); err == nil {
+			return true
+		}
+		p := filepath.Dir(d)
+		if p == d {
+			return false
+		}
+		d = p
+	}
 }
 
 // listDir lists the package in dir and, with tests, its test variants.

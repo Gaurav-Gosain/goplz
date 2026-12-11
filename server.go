@@ -286,6 +286,10 @@ func (s *server) reply(m *message, result any, err error) {
 		return
 	}
 	resp := message{JSONRPC: "2.0", ID: m.ID}
+	if errors.Is(err, errNoModule) {
+		// No answer for a file outside a module: its diagnostic says why.
+		result, err = nil, nil
+	}
 	if err != nil {
 		resp.Error = &rpcError{Code: -32603, Message: err.Error()}
 	} else {
@@ -891,6 +895,9 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 		if _, err := os.Stat(path); err != nil {
 			ov = s.overlayFile() // a new file that is not saved yet
 		}
+		if !inModule(s.cfg.Env, dirOf(path)) {
+			return nil, errNoModule
+		}
 		if m, err = pkgFor(s.cfg.Env, path, ov); err != nil {
 			return nil, err
 		}
@@ -1007,9 +1014,22 @@ func (s *server) scheduleWorker(path string, delay time.Duration, importers bool
 	})
 }
 
+const msgNoModule = "This file is outside a Go module. No go.mod is in its directory or above it, so goplz does not check the file. To check it, run go mod init at the root of the module."
+
 func (s *server) diagnose(path string, withWorker bool) {
 	s.mu.Lock()
 	meta, err := s.metaFor(path)
+	if errors.Is(err, errNoModule) {
+		// One diagnostic that says why, and no go list per edit.
+		var text []byte
+		if d := s.docs[path]; d != nil {
+			text = d.text
+		}
+		s.shown[path] = true
+		s.publish(path, text, []diag{{File: path, Msg: msgNoModule, Source: "goplz", Severity: 3}})
+		s.mu.Unlock()
+		return
+	}
 	if err != nil {
 		s.mu.Unlock()
 		s.cfg.Log("diagnose %s: %v", path, err)
