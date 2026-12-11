@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -703,10 +704,69 @@ var sharedRealmBytes int64 = 384 << 20
 // realmIdle is how long a realm no session asked for stays.
 const realmIdle = 10 * time.Minute
 
+// sharedHeapBudget bounds the live heap that the shared realms may push
+// the daemon to (the daemon sets a 256 MiB memory limit). The export bytes of a realm do not tell its heap: the
+// importer decodes objects as checks use them, so a realm grows with use
+// (on a large module, to about twice its export bytes). A var for tests.
+var sharedHeapBudget uint64 = 192 << 20
+
+// liveHeap reads the live heap after the last GC (0 if the runtime does
+// not report it).
+var liveHeap = func() uint64 {
+	// A runtime without the first metric (marmot's) has the second: the
+	// heap objects, garbage not yet swept included.
+	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(s)
+	for _, v := range s {
+		if v.Value.Kind() == metrics.KindUint64 && v.Value.Uint64() > 0 {
+			return v.Value.Uint64()
+		}
+	}
+	return 0
+}
+
+// trimRealmsByHeap drops the least recently used realms other than keep
+// while the live heap is over sharedHeapBudget: as many as cover the
+// excess, each counted at its share of the heap (its export bytes times
+// the live heap over the export bytes of all realms, as if the realms held
+// all of it). It reports the number of realms dropped. The caller holds
+// sh.mu.
+func (sh *Shared) trimRealmsByHeap(keep string, live uint64) int {
+	if live <= sharedHeapBudget {
+		return 0
+	}
+	var total int64
+	keys := make([]string, 0, len(sh.realms))
+	for k, r := range sh.realms {
+		total += r.exportBytes.Load()
+		if k != keep {
+			keys = append(keys, k)
+		}
+	}
+	if total <= 0 {
+		return 0
+	}
+	slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(sh.realms[a].used.Load(), sh.realms[b].used.Load()) })
+	excess := float64(live - sharedHeapBudget)
+	perByte := float64(live) / float64(total)
+	n := 0
+	for _, k := range keys {
+		if excess <= 0 {
+			break
+		}
+		excess -= float64(sh.realms[k].exportBytes.Load()) * perByte
+		delete(sh.realms, k)
+		n++
+	}
+	return n
+}
+
 // trimRealms drops the least recently used realms other than keep while the
-// export data of all of them is above sharedRealmBytes. A session that had a
-// dropped realm gets a new one when it next asks. The caller holds sh.mu.
+// export data of all of them is above sharedRealmBytes, and then while the
+// live heap is over sharedHeapBudget. A session that had a dropped realm
+// gets a new one when it next asks. The caller holds sh.mu.
 func (sh *Shared) trimRealms(keep string) {
+	defer func() { sh.trimRealmsByHeap(keep, liveHeap()) }()
 	var total int64
 	keys := make([]string, 0, len(sh.realms))
 	for k, r := range sh.realms {
@@ -732,6 +792,15 @@ func (sh *Shared) dropIdleRealms(idle time.Duration) bool {
 	defer sh.mu.Unlock()
 	n := len(sh.realms)
 	maps.DeleteFunc(sh.realms, func(_ string, r *realm) bool { return time.Since(time.Unix(0, r.used.Load())) > idle })
+	// The realm used last stays; the others go while the heap is over the
+	// budget.
+	last := ""
+	for k, r := range sh.realms {
+		if last == "" || r.used.Load() > sh.realms[last].used.Load() {
+			last = k
+		}
+	}
+	sh.trimRealmsByHeap(last, liveHeap())
 	return len(sh.realms) < n
 }
 
