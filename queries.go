@@ -39,6 +39,40 @@ type graphEntry struct {
 	g     *graph
 	man   *manifest // nil while it is being written
 	stale bool
+	used  time.Time // the last request that got g; under sharedIndex.mu
+}
+
+// graphIdle is how long a graph that no request used stays in memory.
+const graphIdle = 10 * time.Minute
+
+// dropIdleGraphs drops the workspace graphs that no request used in idle,
+// with their content keys and the file hashes that no remaining graph
+// needs. A daemon serves many checkouts over a day: without this, every
+// root it ever saw keeps its graph, manifest and file hashes. A dropped
+// graph comes back from its manifest on disk. It reports whether it
+// dropped any.
+func (si *sharedIndex) dropIdleGraphs(idle time.Duration) bool {
+	si.mu.Lock()
+	n := len(si.graphs)
+	maps.DeleteFunc(si.graphs, func(_ string, e *graphEntry) bool { return time.Since(e.used) > idle })
+	if len(si.graphs) == n {
+		si.mu.Unlock()
+		return false
+	}
+	live := map[*graph]bool{}
+	files := map[string]bool{}
+	for _, e := range si.graphs {
+		live[e.g] = true
+		for f := range e.g.byFile {
+			files[f] = true
+		}
+	}
+	maps.DeleteFunc(si.keys, func(g *graph, _ *keys) bool { return !live[g] })
+	si.mu.Unlock()
+	si.hasher.mu.Lock()
+	maps.DeleteFunc(si.hasher.files, func(p string, _ fileHash) bool { return !files[p] })
+	si.hasher.mu.Unlock()
+	return true
 }
 
 func (s *server) index() *sharedIndex { return s.cfg.Shared.idx }
@@ -75,6 +109,7 @@ func (s *server) peekGraph(path string) *graph {
 	k := root + "\x00" + envKey(s.cfg.Env)
 	si.mu.Lock()
 	if e := si.graphs[k]; e != nil && !e.stale {
+		e.used = time.Now()
 		si.mu.Unlock()
 		return e.g
 	}
@@ -110,10 +145,12 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 	k := root + "\x00" + envKey(s.cfg.Env)
 	si.mu.Lock()
 	e := si.graphs[k]
-	si.mu.Unlock()
 	if e != nil && !e.stale {
+		e.used = time.Now()
+		si.mu.Unlock()
 		return e.g, nil
 	}
+	si.mu.Unlock()
 	if g := s.cheapGraph(root, dirty); g != nil {
 		return g, nil
 	}
@@ -122,7 +159,7 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 	if err != nil {
 		return nil, err
 	}
-	ent := &graphEntry{g: g}
+	ent := &graphEntry{g: g, used: time.Now()}
 	si.mu.Lock()
 	si.graphs[k] = ent
 	si.mu.Unlock()
@@ -161,10 +198,12 @@ func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 	k := root + "\x00" + env
 	si.mu.Lock()
 	e := si.graphs[k]
-	si.mu.Unlock()
 	if e != nil && !e.stale {
+		e.used = time.Now()
+		si.mu.Unlock()
 		return e.g
 	}
+	si.mu.Unlock()
 	var m *manifest
 	if e != nil {
 		m = e.man
@@ -183,7 +222,7 @@ func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 		g = e.g
 	}
 	si.mu.Lock()
-	si.graphs[k] = &graphEntry{g: g, man: m}
+	si.graphs[k] = &graphEntry{g: g, man: m, used: time.Now()}
 	si.mu.Unlock()
 	if changed {
 		m.saveLater()

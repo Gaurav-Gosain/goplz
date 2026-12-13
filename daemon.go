@@ -135,8 +135,8 @@ func ServeDaemon(cfg DaemonConfig) error {
 			idle := active == 0 && time.Since(last) > cfg.Idle
 			mu.Unlock()
 			if tick%60 == 0 {
-				checks, realms := shared.dropIdle(checkIdle), shared.dropIdleRealms(realmIdle)
-				if checks || realms {
+				checks, realms, graphs := shared.dropIdle(checkIdle), shared.dropIdleRealms(realmIdle), shared.idx.dropIdleGraphs(graphIdle)
+				if checks || realms || graphs {
 					debug.FreeOSMemory()
 				}
 			}
