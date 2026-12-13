@@ -12,8 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // A manifest is a workspace graph saved with the stamps it depends on. A
@@ -279,7 +282,8 @@ func (m *manifest) check(h *hasher, changed *bool) bool {
 }
 
 func loadManifest(root, env string) *manifest {
-	b, err := os.ReadFile(manifestPath(root, env))
+	p := manifestPath(root, env)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil
 	}
@@ -287,7 +291,50 @@ func loadManifest(root, env string) *manifest {
 	if json.Unmarshal(b, &m) != nil || m.Format != manifestFormat || m.Root != root || m.Env != env {
 		return nil
 	}
+	now := time.Now()
+	_ = os.Chtimes(p, now, now) // the trim keeps manifests in use
 	return &m
+}
+
+// manifestMaxAge is how long a manifest that no daemon read or wrote stays
+// on disk. A var for tests.
+var manifestMaxAge = 14 * 24 * time.Hour
+
+// lastManifestTrim is the time of the last trimManifests, in Unix
+// nanoseconds.
+var lastManifestTrim atomic.Int64
+
+// trimManifests removes, at most once an hour, the manifests in dir that no
+// daemon read or wrote in manifestMaxAge, the temporary files of writers
+// that died, and the directories of older manifest formats. Each workspace
+// root and environment has its own manifest: without the trim, every
+// checkout ever opened leaves one behind.
+func trimManifests(dir string) {
+	now := time.Now()
+	last := lastManifestTrim.Load()
+	if now.UnixNano()-last < int64(time.Hour) || !lastManifestTrim.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	base := filepath.Dir(dir)
+	dirs, _ := os.ReadDir(base)
+	for _, e := range dirs {
+		// Only older formats: a newer daemon may run beside this one.
+		n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "manifest-"))
+		if e.IsDir() && strings.HasPrefix(e.Name(), "manifest-") && err == nil && n < manifestFormat {
+			_ = os.RemoveAll(filepath.Join(base, e.Name()))
+		}
+	}
+	files, _ := os.ReadDir(dir)
+	for _, e := range files {
+		fi, err := e.Info()
+		if err != nil || e.IsDir() {
+			continue
+		}
+		age := now.Sub(fi.ModTime())
+		if strings.HasSuffix(e.Name(), ".tmp") && age > time.Hour || age > manifestMaxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // saves tracks the manifest writes that run beside the requests: the
@@ -315,7 +362,11 @@ func (m *manifest) save() error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	trimManifests(filepath.Dir(p))
+	return nil
 }
 
 // headsMatch reports whether the unsaved documents keep their files'
