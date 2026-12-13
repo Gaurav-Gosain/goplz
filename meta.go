@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,4 +251,51 @@ func writeOverlay(dir string, docs map[string][]byte) (string, error) {
 	b, _ := json.Marshal(o)
 	p := filepath.Join(dir, "overlay.json")
 	return p, os.WriteFile(p, b, 0o600)
+}
+
+// splitPrograms handles a directory of single-file programs: two or more
+// files of a package main each declare func main, and each is built alone
+// (go run file.go). The go command lists them as one package, which gives
+// "main redeclared" on every file. For a file that declares func main it
+// returns that file as its own package; for another file, the package
+// without those files. It returns nil for any other package.
+func splitPrograms(m *pkgMeta, path string, src func(string) ([]byte, bool)) *pkgMeta {
+	if m.Name != "main" || strings.HasSuffix(path, "_test.go") {
+		return nil
+	}
+	var mains []string
+	for _, f := range m.Files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		if text, ok := src(f); ok && declaresMain(f, text) {
+			mains = append(mains, f)
+		}
+	}
+	if len(mains) < 2 {
+		return nil
+	}
+	p := *m
+	if slices.Contains(mains, path) {
+		p.ID = m.ID + " (" + filepath.Base(path) + ")"
+		p.Files = []string{path}
+		return &p
+	}
+	p.Files = slices.DeleteFunc(slices.Clone(m.Files), func(f string) bool { return slices.Contains(mains, f) })
+	return &p
+}
+
+// declaresMain reports whether a file declares a top-level func main.
+func declaresMain(name string, text []byte) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), name, text, parser.SkipObjectResolution)
+	if f == nil {
+		return false
+	}
+	_ = err // a file with syntax errors still counts when its func main parses
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "main" {
+			return true
+		}
+	}
+	return false
 }

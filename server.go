@@ -902,6 +902,9 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 			return nil, err
 		}
 	}
+	if p := splitPrograms(m, path, s.source); p != nil {
+		m = p
+	}
 	for _, f := range m.Files {
 		if strings.HasSuffix(f, "_test.go") == strings.HasSuffix(path, "_test.go") || !strings.HasSuffix(f, "_test.go") {
 			if s.metas[f] == nil || f == path {
