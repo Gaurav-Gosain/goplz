@@ -76,6 +76,7 @@ func (s *server) codeActions(uri, path string, rng lspRange, only []string) (any
 			out = append(out, a)
 		}
 	}
+	out = append(out, s.rewrites(uri, path, rng, only)...)
 	return out, nil
 }
 
