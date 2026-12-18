@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -143,8 +144,15 @@ func (r *realm) writeExport(path string, p *types.Package) string {
 	if k == "" {
 		return ""
 	}
+	return writeExportKey(k, r.fset, p)
+}
+
+// writeExportKey writes the export data of p to the cache entry of key and
+// returns the entry, or "". It touches no realm state: workers call it in
+// parallel.
+func writeExportKey(k string, fset *token.FileSet, p *types.Package) string {
 	var buf bytes.Buffer
-	if err := gcexportdata.Write(&buf, r.fset, p); err != nil {
+	if err := gcexportdata.Write(&buf, fset, p); err != nil {
 		return ""
 	}
 	f := exportCachePath(k)

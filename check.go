@@ -80,6 +80,10 @@ var childRealms atomic.Int64
 // checked from source.
 var onSourceError func(path string, err error)
 
+// serialSourceChecks counts the dependencies that load checked from
+// source one by one, outside prefetch (tests).
+var serialSourceChecks atomic.Int64
+
 // sourceChecks counts the dependencies checked from source (tests).
 var sourceChecks atomic.Int64
 
@@ -271,6 +275,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	// the package does not compile): its declarations from source, without
 	// function bodies.
 	sourceChecks.Add(1)
+	serialSourceChecks.Add(1)
 	sources[path] = true
 	fset := r.fset // positions of its objects resolve through the realm
 	var files []*ast.File
@@ -495,7 +500,9 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	}
 	slices.Sort(imports)
 	tParse := time.Now()
-	r.ensureUnlocked(meta.Dir, slices.Compact(imports))
+	imports = slices.Compact(imports)
+	r.ensureUnlocked(meta.Dir, imports)
+	r.prefetch(imports)
 	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},

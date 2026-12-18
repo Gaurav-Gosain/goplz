@@ -12,9 +12,9 @@ import (
 )
 
 // TestColdLoadNoCompile checks that the first answer runs no go list
-// -export, which compiles every package that the build cache lacks, and
-// that the next start reads the dependencies from the export cache, with
-// no check from source.
+// -export, which compiles every package that the build cache lacks, that
+// it checks the dependencies from source in parallel, and that the next
+// start reads them from the export cache, with no check from source.
 func TestColdLoadNoCompile(t *testing.T) {
 	env := testEnv(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -48,13 +48,16 @@ func TestColdLoadNoCompile(t *testing.T) {
 		c.call("shutdown", nil)
 		return h.Contents.Value
 	}
-	n0 := sourceChecks.Load()
+	n0, s0 := sourceChecks.Load(), serialSourceChecks.Load()
 	if h := hover(); !strings.Contains(h, "B() string") {
 		t.Fatalf("first hover: %q", h)
 	}
 	first := sourceChecks.Load() - n0
 	if first == 0 {
 		t.Errorf("the first start checked no dependency from source")
+	}
+	if n := serialSourceChecks.Load() - s0; n != 0 {
+		t.Errorf("the first start checked %d of %d dependencies one by one: want all in parallel (prefetch)", n, first)
 	}
 	saves.Wait()
 	n1 := sourceChecks.Load()
