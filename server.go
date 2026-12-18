@@ -414,6 +414,7 @@ func (s *server) handle(m *message) {
 				"inlayHintProvider":          true,
 				"callHierarchyProvider":      true,
 				"foldingRangeProvider":       true,
+				"selectionRangeProvider":     true,
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -634,6 +635,15 @@ func (s *server) handle(m *message) {
 	case "textDocument/foldingRange":
 		s.mu.Lock()
 		res, err := s.foldingRanges(path, s.lineFold.Load())
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/selectionRange":
+		var sp struct {
+			Positions []lspPos `json:"positions"`
+		}
+		_ = json.Unmarshal(m.Params, &sp)
+		s.mu.Lock()
+		res, err := s.selectionRanges(path, sp.Positions)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":

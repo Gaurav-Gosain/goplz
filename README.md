@@ -53,6 +53,8 @@ the index was still building.
 - Rename of objects declared in the workspace.
 - Folding ranges: comments, import and other groups, blocks, brackets, case
   bodies and raw strings, the same ranges as gopls.
+- Selection ranges (expand selection): the syntax nodes around each cursor,
+  innermost first.
 
 Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
 and type hierarchy, and Windows.
