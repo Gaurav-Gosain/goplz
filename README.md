@@ -57,6 +57,9 @@ the index was still building.
   bodies and raw strings, the same ranges as gopls.
 - Selection ranges (expand selection): the syntax nodes around each cursor,
   innermost first.
+- Document links: import paths to pkg.go.dev (with the module version from
+  go.mod), and http and https URLs and issue references such as
+  golang/go#123 in comments and strings.
 
 Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
 and type hierarchy, and Windows.

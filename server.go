@@ -181,10 +181,11 @@ type doc struct {
 }
 
 type server struct {
-	cfg      Config
-	out      *writer
-	workDone atomic.Bool // the client takes work done progress
-	lineFold atomic.Bool // the client folds whole lines only (lineFoldingOnly)
+	cfg       Config
+	out       *writer
+	workDone  atomic.Bool // the client takes work done progress
+	lineFold  atomic.Bool // the client folds whole lines only (lineFoldingOnly)
+	goprivate *string     // GOPRIVATE of the session, read on the first document link request
 	// end closes when a panic ended the session (endSession).
 	end        chan struct{}
 	endOnce    sync.Once
@@ -415,6 +416,7 @@ func (s *server) handle(m *message) {
 				"callHierarchyProvider":      true,
 				"foldingRangeProvider":       true,
 				"selectionRangeProvider":     true,
+				"documentLinkProvider":       map[string]any{},
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -649,6 +651,11 @@ func (s *server) handle(m *message) {
 	case "textDocument/prepareRename":
 		s.mu.Lock()
 		res, err := s.prepareRename(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/documentLink":
+		s.mu.Lock()
+		res, err := s.documentLinks(path)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
