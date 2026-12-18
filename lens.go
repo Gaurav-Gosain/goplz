@@ -172,11 +172,17 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		if len(a.Tests)+len(a.Benchmarks) == 0 {
 			return nil, fmt.Errorf("No functions were provided")
 		}
+		if uriPath(a.URI) == "" {
+			return nil, fmt.Errorf("%s: %q is not a file URI", command, a.URI)
+		}
 		go s.runTests(env, filepath.Dir(realPath(uriPath(a.URI))), a.Tests, a.Benchmarks)
 	case cmdGenerate:
 		var a generateArgs
 		if err := json.Unmarshal(args[0], &a); err != nil {
 			return nil, fmt.Errorf("%s: %v", command, err)
+		}
+		if uriPath(a.Dir) == "" {
+			return nil, fmt.Errorf("%s: %q is not a file URI", command, a.Dir)
 		}
 		pattern, title := ".", "Running go generate ."
 		if a.Recursive {

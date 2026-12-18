@@ -137,8 +137,15 @@ func (s *server) rewrites(uri, path string, rng lspRange, only []string, invoked
 	out = append(out, s.paramRewrites(&r, only, invoked)...)
 	add("refactor.rewrite.splitLines", func(r *rewriteReq) (codeAction, bool) { return splitJoin(r, true) })
 	add("refactor.rewrite.eliminateDotImport", eliminateDotImport)
-	add("refactor.rewrite.addTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, false) })
-	add("refactor.rewrite.removeTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, true) })
+	// The struct tag actions format the file: only an explicit request
+	// computes them, as for the parameter actions.
+	explicit := func(kind string) bool { return invoked || len(only) > 0 && wants(only, kind) }
+	if explicit("refactor.rewrite.addTags") {
+		add("refactor.rewrite.addTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, false) })
+	}
+	if explicit("refactor.rewrite.removeTags") {
+		add("refactor.rewrite.removeTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, true) })
+	}
 	return out
 }
 
@@ -187,7 +194,10 @@ func invertIf(r *rewriteReq) (codeAction, bool) {
 		return codeAction{}, false // else if
 	}
 	var tail textEdit
-	if k := len(els.List); k > 0 && isReturn(els.List[k-1]) {
+	// The body moves after the statement only when the if has no init
+	// statement: its names would go out of scope. (gopls 0.24 moves it
+	// anyway.)
+	if k := len(els.List); k > 0 && isReturn(els.List[k-1]) && st.Init == nil {
 		indent := max(r.tf.PositionFor(st.Pos(), false).Column-1, 0)
 		body := strings.TrimSpace(r.src(st.Body.Lbrace+1, st.Body.Rbrace))
 		body = strings.ReplaceAll(body, "\n\t", "\n")
@@ -250,8 +260,18 @@ func invertCond(r *rewriteReq, cond ast.Expr) string {
 		if x.Op == token.LAND {
 			opp = "||"
 		}
+		// The negation of an && side is an || expression: inside the &&
+		// that negates an ||, it needs parentheses. (gopls 0.24 leaves
+		// them out, which changes the meaning.)
+		side := func(e ast.Expr) string {
+			s := invertCond(r, e)
+			if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.LAND && x.Op == token.LOR {
+				s = "(" + s + ")"
+			}
+			return s
+		}
 		op := r.src(x.OpPos, x.Y.Pos())
-		return invertCond(r, x.X) + r.src(x.X.End(), x.OpPos) + opp + op[len(x.Op.String()):] + invertCond(r, x.Y)
+		return side(x.X) + r.src(x.X.End(), x.OpPos) + opp + op[len(x.Op.String()):] + side(x.Y)
 	}
 	return "!(" + old + ")"
 }
@@ -560,6 +580,9 @@ func fillTypeSwitch(r *rewriteReq, st *ast.TypeSwitchStmt, qual types.Qualifier)
 		if obj.Pkg() != r.c.pkg && !obj.Exported() {
 			continue
 		}
+		if n, ok := obj.Type().(*types.Named); ok && n.TypeParams().Len() > 0 {
+			continue // a generic type is no case without its type arguments
+		}
 		var key caseType
 		if types.AssignableTo(obj.Type(), named.Obj().Type()) {
 			key.named, _ = obj.Type().(*types.Named)
@@ -745,6 +768,7 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 		text     string
 	}
 	var cs []change
+	lo, hi := -1, -1 // the lines of the structs that change
 	failed := false
 	ast.Inspect(r.af, func(n ast.Node) bool {
 		x, ok := n.(*ast.StructType)
@@ -773,6 +797,10 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 				failed = true // gopls fails the command on a tag it cannot parse
 				return false
 			}
+			if l := r.tf.PositionFor(x.Pos(), false).Line - 1; lo < 0 || l < lo {
+				lo = l
+			}
+			hi = max(hi, r.tf.PositionFor(x.End(), false).Line)
 			switch {
 			case res == "" && f.Tag != nil:
 				cs = append(cs, change{f.Type.End(), f.Tag.End(), ""})
@@ -805,35 +833,15 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 	if remove {
 		title, kind = "Remove struct tags", "refactor.rewrite.removeTags"
 	}
+	// Keep the formatting of the structs only: gofmt may change other
+	// code of a file that is not formatted.
 	var es []textEdit
-	if e, ok := spanEdit(r, after); ok {
-		es = []textEdit{e}
+	for _, h := range lineHunks(r.text, after) {
+		if lo >= 0 && h.lo >= lo && h.hi <= hi {
+			es = append(es, textEdit{Range: lspRange{lspPos{h.lo, 0}, lspPos{h.hi, 0}}, NewText: h.text})
+		}
 	}
 	return r.action(title, kind, es), true
-}
-
-// spanEdit is one edit that turns the text of r into after: it replaces
-// the bytes between the common prefix and the common suffix.
-func spanEdit(r *rewriteReq, after []byte) (textEdit, bool) {
-	a, b := r.text, after
-	p := 0
-	for p < len(a) && p < len(b) && a[p] == b[p] {
-		p++
-	}
-	if p == len(a) && p == len(b) {
-		return textEdit{}, false
-	}
-	for p > 0 && !utf8.RuneStart(a[p]) {
-		p--
-	}
-	s := 0
-	for s < len(a)-p && s < len(b)-p && a[len(a)-1-s] == b[len(b)-1-s] {
-		s++
-	}
-	for s > 0 && !utf8.RuneStart(a[len(a)-s]) {
-		s--
-	}
-	return r.edit(r.tf.Pos(p), r.tf.Pos(len(a)-s), string(b[p:len(b)-s])), true
 }
 
 // tagTarget reports whether the selection is on a struct, or touches a

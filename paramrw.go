@@ -222,6 +222,11 @@ func (s *server) changeSignature(r *rewriteReq, info paramAt, old, next []param,
 	changes[r.uri] = append(changes[r.uri], r.edit(pl.Opening+1, pl.Closing, printParams(next)))
 	removed := len(next) < len(old)
 	files := map[string]*callFile{}
+	type span struct {
+		file     string
+		pos, end token.Pos
+	}
+	var calls []span
 	for _, l := range locs {
 		file := uriPath(l.URI)
 		cf := files[file]
@@ -245,6 +250,14 @@ func (s *server) changeSignature(r *rewriteReq, info paramAt, old, next []param,
 		if !ok {
 			return codeAction{}, false
 		}
+		// A call inside another call to the function would get edits that
+		// overlap the edit of the outer call.
+		for _, sp := range calls {
+			if sp.file == file && sp.pos < call.End() && call.Pos() < sp.end {
+				return codeAction{}, false
+			}
+		}
+		calls = append(calls, span{file, call.Pos(), call.End()})
 		args := call.Args
 		if !variadic && (len(args) != len(old) || call.Ellipsis.IsValid()) || variadic && len(args) < len(old)-1 {
 			return codeAction{}, false // a multi-value call, or a call with errors

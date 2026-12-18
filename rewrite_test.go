@@ -48,7 +48,8 @@ func actionsAt(t *testing.T, c *client, f string, line, col int, only []string) 
 }
 
 // TestRewrites asks for the refactor.rewrite actions at points of one file
-// and compares them with the replies of gopls 0.24 (edits resolved):
+// and compares them with the replies of gopls 0.24 (edits resolved), except
+// where gopls writes wrong code (marked):
 // change quote, invert if, split and join lines, and eliminate dot import.
 func TestRewrites(t *testing.T) {
 	env := testEnv(t)
@@ -69,7 +70,8 @@ func TestRewrites(t *testing.T) {
 	}{
 		{4, 2, "[{\"title\":\"Eliminate dot import\",\"kind\":\"refactor.rewrite.eliminateDotImport\",\"edits\":[[4,1,4,3,\"\"],[28,22,28,22,\"strings.\"],[28,34,28,34,\"strings.\"],[83,8,83,8,\"strings.\"]]}]"},
 		{10, 5, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[10,4,10,10,\"a != b\"],[10,11,12,2,\"{\\n\\t\\treturn 0, nil\\n\\t}\"],[12,2,14,2,\"\\n\\n\\tfmt.Println(\\\"eq\\\")\"]]}]"},
-		{15, 5, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[15,4,15,33,\"a > 1 || b == 2 && s != \\\"\\\"\"],[15,34,17,2,\"{\\n\\t\\tb++\\n\\t}\"],[17,8,19,2,\"{\\n\\t\\ta++\\n\\t}\"]]}]"},
+		// gopls 0.24 leaves out the parentheses, which changes the meaning.
+		{15, 5, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[15,4,15,33,\"(a > 1 || b == 2) && s != \\\"\\\"\"],[15,34,17,2,\"{\\n\\t\\tb++\\n\\t}\"],[17,8,19,2,\"{\\n\\t\\ta++\\n\\t}\"]]}]"},
 		{20, 5, "[]"},
 		{25, 8, "[{\"title\":\"Convert to raw string literal\",\"kind\":\"refactor.rewrite.changeQuote\",\"edits\":[[25,6,25,17,\"`tab\\there`\"]]}]"},
 		{26, 8, "[{\"title\":\"Convert to interpreted string literal\",\"kind\":\"refactor.rewrite.changeQuote\",\"edits\":[[26,6,26,20,\"\\\"raw \\\\\\\"q\\\\\\\" text\\\"\"]]}]"},
@@ -98,7 +100,8 @@ func TestRewrites(t *testing.T) {
 		{88, 14, "[{\"title\":\"Join arguments into one line\",\"kind\":\"refactor.rewrite.joinLines\",\"edits\":[[88,3,88,3,\"\"],[89,3,89,3,\"\"],[88,4,88,6,\", \"],[88,15,89,2,\", \"]]},{\"title\":\"Split arguments into separate lines\",\"kind\":\"refactor.rewrite.splitLines\",\"edits\":[[88,3,88,3,\"\\n\\t\\t\"],[89,3,89,3,\",\\n\\t\"],[88,4,88,6,\",\\n\\t\\t\"],[88,15,89,2,\",\\n\\t\\t\"]]}]"},
 		{92, 20, "[{\"title\":\"Split parameters into separate lines\",\"kind\":\"refactor.rewrite.splitLines\",\"edits\":[[92,7,92,7,\"\\n\\t\"],[92,19,92,19,\",\\n\"],[92,12,92,14,\",\\n\\t\"]]}]"},
 		{95, 5, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[95,4,95,8,\"false\"],[95,9,96,2,\"{\\n\\t}\"],[96,8,97,2,\"{\\n\\t}\"]]}]"},
-		{98, 2, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[98,12,98,17,\"a <= 0\"],[98,18,101,2,\"{\\n\\t\\treturn\\n\\t}\"],[101,2,103,2,\"\\n\\n\\ta++\\n\\ta--\"]]}]"},
+		// gopls 0.24 moves the body out of the if, where a is not defined.
+		{98, 2, "[{\"title\":\"Invert 'if' condition\",\"kind\":\"refactor.rewrite.invertIf\",\"edits\":[[98,12,98,17,\"a <= 0\"],[98,18,101,2,\"{\\n\\t\\treturn\\n\\t}\"],[101,8,103,2,\"{\\n\\t\\ta++\\n\\t\\ta--\\n\\t}\"]]}]"},
 		{5, 1, "[{\"title\":\"Eliminate dot import\",\"kind\":\"refactor.rewrite.eliminateDotImport\",\"edits\":[[5,1,5,3,\"\"],[104,5,104,5,\"token.\"],[106,5,106,5,\"token.\"]]}]"},
 		{6, 1, "[]"},
 	} {
@@ -395,5 +398,82 @@ func TestParamRewrites(t *testing.T) {
 	}
 	if got := titles(ask(pf, at, []string{"refactor.rewrite.moveParamLeft"}, 2)); got != "Move parameter left" {
 		t.Errorf("only moveParamLeft: got %q", got)
+	}
+}
+
+// TestRewriteReviewCatchers holds the catchers of review findings on the
+// rewrites: a panic on a file whose gofmt output only adds to it, nested
+// calls to a function whose parameter goes, a generic type in a type
+// switch, struct tags on a plain cursor move, and a struct tag edit that
+// reformats code outside the struct.
+func TestRewriteReviewCatchers(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	files := map[string]string{
+		"go.mod": "module example.com/rc\n\ngo 1.22\n",
+		"a/a.go": "package a\n\ntype T struct{}",
+		"n/n.go": "package n\n\nfunc f(_ int, b int) int { return b }\n\nfunc use() int {\n\treturn f(1, f(2, 3))\n}\n",
+		"s/s.go": "package s\n\ntype Shape interface{ Area() float64 }\n\ntype Gen[T any] struct{}\n\nfunc (Gen[T]) Area() float64 { return 0 }\n\ntype Sq struct{}\n\nfunc (Sq) Area() float64 { return 0 }\n\nfunc F(s Shape) {\n\tswitch s.(type) {\n\t}\n}\n",
+		"t/t.go": "package t\n\nfunc  messy( ) {\n}\n\ntype U struct {\n\tName string\n}\n",
+	}
+	dir := writeTree(t, files)
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	ask := func(name string, p lspPos, only []string, trigger int) []codeAction {
+		f := filepath.Join(dir, name)
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(f), "languageId": "go", "version": 1, "text": files[name]}})
+		ctx := map[string]any{"diagnostics": []any{}, "triggerKind": trigger}
+		if only != nil {
+			ctx["only"] = only
+		}
+		raw := c.call("textDocument/codeAction", map[string]any{"textDocument": map[string]any{"uri": pathURI(f)}, "range": lspRange{p, p}, "context": ctx})
+		var as []codeAction
+		if err := json.Unmarshal(raw, &as); err != nil {
+			t.Fatalf("%s: %v (%s)", name, err, raw)
+		}
+		return as
+	}
+	kinds := func(as []codeAction) []string {
+		var ks []string
+		for _, a := range as {
+			ks = append(ks, a.Kind)
+		}
+		return ks
+	}
+	// 1. The old text is a prefix of the gofmt output (no final newline).
+	if as := ask("a/a.go", lspPos{2, 8}, nil, 1); !slices.Contains(kinds(as), "refactor.rewrite.addTags") {
+		t.Errorf("a.go: got %v, want the add tags action", kinds(as))
+	}
+	// 2. f(1, f(2, 3)): the edits of the two calls would overlap.
+	if as := ask("n/n.go", lspPos{2, 7}, []string{"refactor.rewrite.removeUnusedParam"}, 1); len(as) != 0 {
+		t.Errorf("nested calls: got %v, want no action", kinds(as))
+	}
+	// 7. A generic type is no case of a type switch.
+	as := ask("s/s.go", lspPos{13, 2}, []string{"refactor.rewrite.fillSwitch"}, 1)
+	if len(as) != 1 || len(as[0].Edit.Changes) != 1 {
+		t.Fatalf("fill switch: got %v", as)
+	}
+	for _, es := range as[0].Edit.Changes {
+		for _, e := range es {
+			if strings.Contains(e.NewText, "Gen") || !strings.Contains(e.NewText, "case Sq:") && strings.Contains(e.NewText, "case") {
+				t.Errorf("fill switch: edit %q", e.NewText)
+			}
+		}
+	}
+	// 10. No struct tag actions on a plain cursor move; the edit keeps to
+	// the struct.
+	if as := ask("t/t.go", lspPos{6, 2}, nil, 2); slices.Contains(kinds(as), "refactor.rewrite.addTags") {
+		t.Errorf("automatic request: got %v, want no struct tag actions", kinds(as))
+	}
+	as = ask("t/t.go", lspPos{6, 2}, []string{"refactor.rewrite.addTags"}, 2)
+	if len(as) != 1 {
+		t.Fatalf("add tags: got %v", kinds(as))
+	}
+	for _, es := range as[0].Edit.Changes {
+		for _, e := range es {
+			if e.Range.Start.Line < 5 {
+				t.Errorf("add tags edits line %d, outside the struct: %q", e.Range.Start.Line, e.NewText)
+			}
+		}
 	}
 }

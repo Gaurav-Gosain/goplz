@@ -97,6 +97,17 @@ func TestCodeLenses(t *testing.T) {
 		}
 	}
 
+	// A command needs a file URI: with none it would run in the daemon's
+	// directory.
+	for _, a := range []map[string]any{
+		{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": "", "Tests": []string{"TestPass"}}}},
+		{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": "untitled:Untitled-1", "Tests": []string{"TestPass"}}}},
+		{"command": "gopls.generate", "arguments": []any{map[string]any{"Dir": "", "Recursive": false}}},
+	} {
+		if e := c.callErr("workspace/executeCommand", a); !strings.Contains(e, "is not a file URI") {
+			t.Errorf("%v: got error %q, want a refusal", a, e)
+		}
+	}
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(rt), "languageId": "go", "version": 1, "text": "package r\n// edited\n"}})
 	if e := c.callErr("workspace/executeCommand", map[string]any{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": pathURI(rt), "Tests": []string{"TestPass"}}}}); !strings.HasPrefix(e, "All files must be saved first") {
 		t.Errorf("run_tests with an unsaved file: got error %q", e)
