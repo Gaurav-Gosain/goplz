@@ -62,12 +62,26 @@ type realm struct {
 	exportBytes atomic.Int64
 	// used is when a session last asked for the realm (UnixNano).
 	used atomic.Int64
+	// srcKeys memoizes the source keys of packages (see srcKey), envKey
+	// the build environment part of them.
+	srcKeys map[string]string
+	envKey  string
+	// cached holds the listings that got an export cache entry since the
+	// last flush to listed.
+	cached map[string]listed
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
 // come from src, everything else from r's export listing.
 // childRealms counts child realms made (tests).
 var childRealms atomic.Int64
+
+// onSourceError, when set (tests), sees the type errors of dependencies
+// checked from source.
+var onSourceError func(path string, err error)
+
+// sourceChecks counts the dependencies checked from source (tests).
+var sourceChecks atomic.Int64
 
 func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *realm {
 	childRealms.Add(1)
@@ -155,7 +169,10 @@ func (r *realm) missing(paths []string) []string {
 
 // list runs go list for missing; it reads only fields that do not change.
 func (r *realm) list(dir string, missing []string) []byte {
-	args := []string{"list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir,Name,GoFiles,Imports,Error"}
+	// No -export: it compiles every package that the build cache lacks.
+	// Packages without export data are checked from source once and then
+	// read from the export cache.
+	args := []string{"list", "-e", "-deps", "-json=ImportPath,Dir,Name,GoFiles,Imports,Error"}
 	if r.overlay != "" {
 		args = append(args, "-overlay", r.overlay)
 	}
@@ -232,6 +249,12 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 			return p, nil
 		}
 	}
+	if l.Export == "" && l.Dir != "" && r.cacheable(path) {
+		if f := r.cachedExport(path); f != "" {
+			l.Export = f
+			r.exports[path] = l
+		}
+	}
 	if l.Export != "" && !r.fromSource[path] {
 		if p, err := r.readExport(path, l.Export); err == nil {
 			return p, nil
@@ -244,24 +267,36 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
-	// No export data (the package does not compile): its declarations from
-	// source, without function bodies.
+	// No export data (not listed with -export, not in the export cache, or
+	// the package does not compile): its declarations from source, without
+	// function bodies.
+	sourceChecks.Add(1)
 	sources[path] = true
 	fset := r.fset // positions of its objects resolve through the realm
 	var files []*ast.File
 	for _, f := range l.GoFiles {
-		var text []byte // nil: the parser reads the file
+		var src any // nil: the parser reads the file (a nil []byte is an empty file)
 		if r.src != nil {
-			text, _ = r.src(filepath.Join(l.Dir, f))
+			if text, ok := r.src(filepath.Join(l.Dir, f)); ok {
+				src = text
+			}
 		}
-		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), text, parser.SkipObjectResolution)
+		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), src, parser.SkipObjectResolution)
 		if af != nil {
-			stripBodies(af)
+			// Bodies stay for the type check, which ignores them: with
+			// stripped bodies, generic functions and init would be
+			// errors, and imports used only in bodies unused.
 			files = append(files, af)
 		}
 	}
 	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir}
-	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(error) {}, FakeImportC: true, Sizes: r.sizes}
+	nerr := 0
+	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(err error) {
+		nerr++
+		if f := onSourceError; f != nil {
+			f(path, err)
+		}
+	}, FakeImportC: true, Sizes: r.sizes, IgnoreFuncBodies: true}
 	p, _ := conf.Check(path, fset, files, nil)
 	if old := r.pkgs[path]; old != nil && old != p {
 		// Other export data mentioned it already; those objects stay.
@@ -269,6 +304,16 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	}
 	r.pkgs[path] = p
 	r.read[path] = true
+	if nerr == 0 && len(files) == len(l.GoFiles) && r.cacheable(path) {
+		if f := r.writeExport(path, p); f != "" {
+			l.Export = f
+			r.exports[path] = l
+			if r.cached == nil {
+				r.cached = map[string]listed{}
+			}
+			r.cached[path] = l
+		}
+	}
 	return p, nil
 }
 
@@ -327,7 +372,7 @@ func (r *realm) readExport(path, file string) (*types.Package, error) {
 	defer f.Close()
 	// go list -export before Go 1.28 writes export data inside an archive,
 	// which only NewReader unwraps.
-	rd, err := gcexportdata.NewReader(f) //lint:ignore SA1019 needed for Go 1.27 export files
+	rd, err := exportReader(f)
 	if err != nil {
 		return nil, err
 	}
@@ -485,6 +530,11 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	}
 	tCheck := time.Now()
 	c.pkg, _ = conf.Check(meta.Path, c.fset, files, c.info)
+	if len(r.cached) > 0 && r.listed != nil {
+		// The manifest keeps the new export cache entries.
+		r.listed(r.cached)
+		r.cached = nil
+	}
 	if !full {
 		c.slim()
 	}
