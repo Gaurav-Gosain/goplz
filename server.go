@@ -559,12 +559,13 @@ func (s *server) handle(m *message) {
 		var cp struct {
 			Range   lspRange `json:"range"`
 			Context struct {
-				Only []string `json:"only"`
+				Only        []string `json:"only"`
+				TriggerKind int      `json:"triggerKind"`
 			} `json:"context"`
 		}
 		_ = json.Unmarshal(m.Params, &cp)
 		s.mu.Lock()
-		res, err := s.codeActions(p.TextDocument.URI, path, cp.Range, cp.Context.Only)
+		res, err := s.codeActions(p.TextDocument.URI, path, cp.Range, cp.Context.Only, cp.Context.TriggerKind == 1)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "workspace/symbol":

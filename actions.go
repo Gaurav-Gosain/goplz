@@ -49,7 +49,9 @@ func wants(only []string, kind string) bool {
 	return false
 }
 
-func (s *server) codeActions(uri, path string, rng lspRange, only []string) (any, error) {
+// invoked is a request the user made (triggerKind Invoked), not one sent as
+// the cursor moves.
+func (s *server) codeActions(uri, path string, rng lspRange, only []string, invoked bool) (any, error) {
 	out := []codeAction{}
 	if wants(only, "quickfix") {
 		qs, err := s.quickFixes(uri, path, rng)
@@ -76,7 +78,7 @@ func (s *server) codeActions(uri, path string, rng lspRange, only []string) (any
 			out = append(out, a)
 		}
 	}
-	out = append(out, s.rewrites(uri, path, rng, only)...)
+	out = append(out, s.rewrites(uri, path, rng, only, invoked)...)
 	return out, nil
 }
 

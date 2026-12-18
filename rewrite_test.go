@@ -3,6 +3,7 @@ package goplz
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -246,5 +247,153 @@ func TestStructTags(t *testing.T) {
 				t.Errorf("%v: %s gives\n%s\nwant\n%s", w.rng, want[i].Title, g, w2)
 			}
 		}
+	}
+}
+
+// TestParamRewrites compares remove unused parameter and move parameter
+// left and right with gopls 0.24 by the text of each file after the edits,
+// over two packages. Then it checks where goplz refuses what gopls's
+// inliner can do (an argument with effects, a function value, a method, a
+// generic function), a package with errors, and that the actions need an
+// explicit request.
+func TestParamRewrites(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	files := map[string]string{
+		"go.mod": "module example.com/cs\n\ngo 1.22\n",
+		"p/p.go": "package p\n\nfunc Rm(a int, b string, c int) int { return a + c }\n\nfunc Grp(a, b int, c string) int { return a + len(c) }\n\nfunc Mv(a int, b string) int { return a + len(b) }\n\nfunc Mv2(a, b int) int { return a - b }\n\nfunc V(a int, xs ...int) int { return a }\n\nfunc g() string { return \"\" }\n\nfunc use() {\n\tx := 1\n\t_ = Rm(x, \"s\", 2)\n\t_ = Grp(1, 2, \"c\")\n\t_ = Mv(1, \"m\")\n\t_ = Mv2(x, 2)\n\t_ = V(1, 2, 3)\n\t_ = V(1, []int{4}...)\n}\n\nfunc U(int, string) {}\n\nfunc W(_ string, n int) int { return n }\n\nfunc Rec(n int, unused string) int {\n\tif n == 0 {\n\t\treturn 0\n\t}\n\treturn Rec(n-1, \"r\")\n}\n\nfunc callU() {\n\tU(1, \"a\")\n\t_ = W(\"w\", 2)\n\t_ = Rec(3, \"x\")\n}\n",
+		"q/q.go": "package q\n\nimport \"example.com/cs/p\"\n\nfunc Q() int {\n\treturn p.Rm(3, \"q\", 4) + p.Mv(5, \"n\")\n}\n",
+		"r/r.go": "package r\n\nfunc Rm(a int, b string, c int) int { return a + c }\n\nfunc Mv(a int, b string) int { return a + len(b) }\n\ntype T struct{}\n\nfunc (T) M(a int, b string) {}\n\nfunc G[X any](a X, b string) X { return a }\n\nfunc g() string { return \"\" }\n\nfunc use() {\n\t_ = Rm(1, g(), 2)\n\tf := Mv\n\t_ = f\n\tT{}.M(1, \"m\")\n\t_ = G(1, \"g\")\n}\n",
+		"e/e.go": "package e\n\nfunc E(a int, b string) int { return a }\n\nfunc use() {\n\t_ = E(1, \"x\")\n\tvar unused int\n}\n",
+	}
+	dir := writeTree(t, files)
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	open := func(name string) string {
+		f := filepath.Join(dir, name)
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(f), "languageId": "go", "version": 1, "text": files[name]}})
+		return f
+	}
+	pf := open("p/p.go")
+	rf := open("r/r.go")
+	ef := open("e/e.go")
+	all := []string{"refactor.rewrite.removeUnusedParam", "refactor.rewrite.moveParamLeft", "refactor.rewrite.moveParamRight"}
+	ask := func(f string, p lspPos, only []string, trigger int) []codeAction {
+		ctx := map[string]any{"diagnostics": []any{}, "triggerKind": trigger}
+		if only != nil {
+			ctx["only"] = only
+		}
+		raw := c.call("textDocument/codeAction", map[string]any{"textDocument": map[string]any{"uri": pathURI(f)}, "range": lspRange{p, p}, "context": ctx})
+		var as []codeAction
+		if err := json.Unmarshal(raw, &as); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(as, func(a codeAction) bool { return !slices.Contains(all, a.Kind) })
+	}
+	// apply returns each file of the tree after the edits.
+	apply := func(by map[string][]textEdit) map[string]string {
+		out := map[string]string{}
+		for name, src := range files {
+			es := by[name]
+			slices.SortStableFunc(es, func(a, b textEdit) int {
+				if a.Range.Start.Line != b.Range.Start.Line {
+					return b.Range.Start.Line - a.Range.Start.Line
+				}
+				return b.Range.Start.Character - a.Range.Start.Character
+			})
+			s := []byte(src)
+			for _, e := range es {
+				at := func(p lspPos) int { return offsetOf(s, p.Line, byteCol(lineAt(s, p.Line), p.Character)) }
+				a, b := at(e.Range.Start), at(e.Range.End)
+				s = slices.Concat(s[:a], []byte(e.NewText), s[b:])
+			}
+			out[name] = string(s)
+		}
+		return out
+	}
+	rel := func(uri string) string {
+		r, _ := filepath.Rel(dir, uriPath(uri))
+		return filepath.ToSlash(r)
+	}
+	for _, w := range []struct {
+		pos   lspPos
+		gopls string
+	}{
+		{lspPos{2, 15}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",2,9,2,23,\"\"],[\"p/p.go\",16,9,16,14,\"\"],[\"q/q.go\",5,14,5,19,\"\"]]},{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",2,8,2,15,\"\"],[\"p/p.go\",2,23,2,23,\", a\"],[\"p/p.go\",16,8,16,11,\"\"],[\"p/p.go\",16,14,16,14,\", x\"],[\"q/q.go\",5,13,5,16,\"\"],[\"q/q.go\",5,19,5,19,\", 3\"]]},{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",2,9,2,9,\",\"],[\"p/p.go\",2,10,2,10,\"c \"],[\"p/p.go\",2,23,2,30,\"\"],[\"p/p.go\",16,9,16,9,\", 2\"],[\"p/p.go\",16,14,16,17,\"\"],[\"q/q.go\",5,16,5,16,\"4, \"],[\"q/q.go\",5,19,5,22,\"\"]]}]"},
+		{lspPos{4, 12}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",4,10,4,13,\"\"],[\"p/p.go\",17,10,17,13,\"\"]]},{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",4,9,4,10,\"b\"],[\"p/p.go\",4,12,4,13,\"a\"],[\"p/p.go\",17,9,17,10,\"2\"],[\"p/p.go\",17,12,17,13,\"1\"]]},{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",4,10,4,11,\"\"],[\"p/p.go\",4,12,4,14,\"\"],[\"p/p.go\",4,27,4,27,\", b int\"],[\"p/p.go\",17,10,17,13,\"\"],[\"p/p.go\",17,18,17,18,\", 2\"]]}]"},
+		{lspPos{6, 8}, "[{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",6,8,6,9,\"b\"],[\"p/p.go\",6,10,6,10,\"str\"],[\"p/p.go\",6,12,6,13,\"g\"],[\"p/p.go\",6,15,6,16,\"a\"],[\"p/p.go\",6,17,6,20,\"\"],[\"p/p.go\",6,22,6,23,\"t\"],[\"p/p.go\",18,8,18,11,\"\"],[\"p/p.go\",18,14,18,14,\", 1\"],[\"q/q.go\",5,31,5,34,\"\"],[\"q/q.go\",5,37,5,37,\", 5\"]]}]"},
+		{lspPos{6, 15}, "[{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",6,8,6,9,\"b\"],[\"p/p.go\",6,10,6,10,\"str\"],[\"p/p.go\",6,12,6,13,\"g\"],[\"p/p.go\",6,15,6,16,\"a\"],[\"p/p.go\",6,17,6,20,\"\"],[\"p/p.go\",6,22,6,23,\"t\"],[\"p/p.go\",18,8,18,11,\"\"],[\"p/p.go\",18,14,18,14,\", 1\"],[\"q/q.go\",5,31,5,34,\"\"],[\"q/q.go\",5,37,5,37,\", 5\"]]}]"},
+		{lspPos{8, 9}, "[{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",8,9,8,10,\"b\"],[\"p/p.go\",8,12,8,13,\"a\"],[\"p/p.go\",19,9,19,10,\"2\"],[\"p/p.go\",19,12,19,13,\"x\"]]}]"},
+		{lspPos{8, 12}, "[{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",8,9,8,10,\"b\"],[\"p/p.go\",8,12,8,13,\"a\"],[\"p/p.go\",19,9,19,10,\"2\"],[\"p/p.go\",19,12,19,13,\"x\"]]}]"},
+		{lspPos{10, 14}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",10,12,10,23,\"\"],[\"p/p.go\",20,8,20,14,\"\"],[\"p/p.go\",21,8,21,21,\"\"]]}]"},
+		{lspPos{10, 7}, "[]"},
+		{lspPos{24, 7}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",24,7,24,12,\"\"],[\"p/p.go\",36,3,36,6,\"\"]]},{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",24,7,24,12,\"\"],[\"p/p.go\",24,18,24,18,\", int\"],[\"p/p.go\",36,3,36,6,\"\"],[\"p/p.go\",36,9,36,9,\", 1\"]]}]"},
+		{lspPos{24, 12}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",24,10,24,18,\"\"],[\"p/p.go\",36,4,36,9,\"\"]]},{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",24,7,24,12,\"\"],[\"p/p.go\",24,18,24,18,\", int\"],[\"p/p.go\",36,3,36,6,\"\"],[\"p/p.go\",36,9,36,9,\", 1\"]]}]"},
+		{lspPos{26, 7}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",26,7,26,17,\"\"],[\"p/p.go\",37,7,37,12,\"\"]]},{\"title\":\"Move parameter right\",\"kind\":\"refactor.rewrite.moveParamRight\",\"edits\":[[\"p/p.go\",26,7,26,7,\"n int, \"],[\"p/p.go\",26,15,26,22,\"\"],[\"p/p.go\",37,7,37,7,\"2, \"],[\"p/p.go\",37,10,37,13,\"\"]]}]"},
+		{lspPos{28, 17}, "[{\"title\":\"Remove unused parameter\",\"kind\":\"refactor.rewrite.removeUnusedParam\",\"edits\":[[\"p/p.go\",28,14,28,29,\"\"],[\"p/p.go\",32,13,32,13,\" \"],[\"p/p.go\",32,14,32,14,\" \"],[\"p/p.go\",32,15,32,20,\"\"],[\"p/p.go\",38,10,38,15,\"\"]]},{\"title\":\"Move parameter left\",\"kind\":\"refactor.rewrite.moveParamLeft\",\"edits\":[[\"p/p.go\",28,9,28,16,\"\"],[\"p/p.go\",28,29,28,29,\", n int\"],[\"p/p.go\",32,12,32,12,\"\\\"r\\\", \"],[\"p/p.go\",32,15,32,20,\"\"],[\"p/p.go\",38,9,38,12,\"\"],[\"p/p.go\",38,15,38,15,\", 3\"]]}]"},
+	} {
+		var want []struct {
+			Title string
+			Edits [][]any
+		}
+		if err := json.Unmarshal([]byte(w.gopls), &want); err != nil {
+			t.Fatal(err)
+		}
+		got := ask(pf, w.pos, all, 1)
+		if len(got) != len(want) {
+			t.Errorf("%v: got %d actions, want %d", w.pos, len(got), len(want))
+			continue
+		}
+		for i := range want {
+			wb := map[string][]textEdit{}
+			for _, e := range want[i].Edits {
+				n := func(k int) int { return int(e[k].(float64)) }
+				wb[e[0].(string)] = append(wb[e[0].(string)], textEdit{Range: lspRange{lspPos{n(1), n(2)}, lspPos{n(3), n(4)}}, NewText: e[5].(string)})
+			}
+			gb := map[string][]textEdit{}
+			for uri, es := range got[i].Edit.Changes {
+				gb[rel(uri)] = append(gb[rel(uri)], es...)
+			}
+			if got[i].Title != want[i].Title {
+				t.Errorf("%v: action %d is %q, want %q", w.pos, i, got[i].Title, want[i].Title)
+			}
+			if g, w2 := apply(gb), apply(wb); !maps.Equal(g, w2) {
+				t.Errorf("%v: %s gives\n%v\nwant\n%v", w.pos, want[i].Title, g, w2)
+			}
+		}
+	}
+	titles := func(as []codeAction) string {
+		var ts []string
+		for _, a := range as {
+			ts = append(ts, a.Title)
+		}
+		return strings.Join(ts, ", ")
+	}
+	for _, w := range []struct {
+		name string
+		f    string
+		pos  lspPos
+		want string
+	}{
+		{"b of Rm: an argument with effects", rf, lspPos{2, 15}, ""},
+		{"a of Mv: a function value", rf, lspPos{4, 8}, ""},
+		{"a method", rf, lspPos{8, 11}, ""},
+		{"a generic function", rf, lspPos{10, 19}, ""},
+		{"a package with errors", ef, lspPos{2, 14}, ""},
+	} {
+		if got := titles(ask(w.f, w.pos, all, 1)); got != w.want {
+			t.Errorf("%s: got %q, want %q", w.name, got, w.want)
+		}
+	}
+	// Only an explicit request computes them.
+	at := lspPos{2, 15}
+	if got := titles(ask(pf, at, nil, 2)); got != "" {
+		t.Errorf("automatic request: got %q, want none", got)
+	}
+	if got := titles(ask(pf, at, nil, 1)); got != "Remove unused parameter, Move parameter left, Move parameter right" {
+		t.Errorf("invoked request: got %q", got)
+	}
+	if got := titles(ask(pf, at, []string{"refactor.rewrite.moveParamLeft"}, 2)); got != "Move parameter left" {
+		t.Errorf("only moveParamLeft: got %q", got)
 	}
 }

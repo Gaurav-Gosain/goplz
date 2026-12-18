@@ -53,7 +53,7 @@ the index was still building.
   literal, and the suggested fixes of the analyzers.
 - Rewrites: change the quotes of a string, invert an if statement, split or
   join a list on lines, remove a dot import, add the missing cases of a
-  switch, and add or remove struct tags.
+  switch, add or remove struct tags, and remove or move a parameter.
 - Call hierarchy: incoming calls from the references index, outgoing calls
   from the body of the function.
 - Rename of objects declared in the workspace, also from the name in a doc

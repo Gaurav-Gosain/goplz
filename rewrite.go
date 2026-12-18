@@ -112,7 +112,7 @@ func (r *rewriteReq) enclosing() []ast.Node {
 
 // rewrites returns the refactor.rewrite actions that only the client's
 // only filter selects, in the order of gopls.
-func (s *server) rewrites(uri, path string, rng lspRange, only []string) []codeAction {
+func (s *server) rewrites(uri, path string, rng lspRange, only []string, invoked bool) []codeAction {
 	if !wants(only, "refactor.rewrite") && !slices.ContainsFunc(only, func(o string) bool { return strings.HasPrefix(o, "refactor.rewrite.") }) {
 		return nil
 	}
@@ -134,6 +134,7 @@ func (s *server) rewrites(uri, path string, rng lspRange, only []string) []codeA
 	add("refactor.rewrite.changeQuote", changeQuote)
 	add("refactor.rewrite.invertIf", invertIf)
 	add("refactor.rewrite.joinLines", func(r *rewriteReq) (codeAction, bool) { return splitJoin(r, false) })
+	out = append(out, s.paramRewrites(&r, only, invoked)...)
 	add("refactor.rewrite.splitLines", func(r *rewriteReq) (codeAction, bool) { return splitJoin(r, true) })
 	add("refactor.rewrite.eliminateDotImport", eliminateDotImport)
 	add("refactor.rewrite.addTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, false) })
