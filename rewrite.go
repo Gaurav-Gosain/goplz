@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/token"
 	"go/types"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ast/astutil"
 )
@@ -81,6 +84,9 @@ func (r *rewriteReq) src(pos, end token.Pos) string {
 }
 
 func (r *rewriteReq) action(title, kind string, es []textEdit) codeAction {
+	if es == nil {
+		es = []textEdit{} // (an action with nothing to change, as gopls offers on an empty struct)
+	}
 	a := codeAction{Title: title, Kind: kind}
 	a.Edit.Changes = map[string][]textEdit{r.uri: es}
 	return a
@@ -130,6 +136,8 @@ func (s *server) rewrites(uri, path string, rng lspRange, only []string) []codeA
 	add("refactor.rewrite.joinLines", func(r *rewriteReq) (codeAction, bool) { return splitJoin(r, false) })
 	add("refactor.rewrite.splitLines", func(r *rewriteReq) (codeAction, bool) { return splitJoin(r, true) })
 	add("refactor.rewrite.eliminateDotImport", eliminateDotImport)
+	add("refactor.rewrite.addTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, false) })
+	add("refactor.rewrite.removeTags", func(r *rewriteReq) (codeAction, bool) { return modifyTags(r, true) })
 	return out
 }
 
@@ -706,4 +714,282 @@ func maybeStd(p string) bool {
 		slash = len(p)
 	}
 	return !strings.Contains(p[:slash], ".") && p != "testdata"
+}
+
+// modifyTags adds json tags to the struct fields at the selection, or
+// removes all their tags, with the defaults that gopls 0.24 uses when the
+// client shows no dialog: the json key, the field name in snake_case, keep
+// a json tag that is there. At a point the whole enclosing struct changes.
+// gopls offers it as the command gopls.modify_tags; goplz sends the edit.
+func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
+	if !tagTarget(r, remove) {
+		return codeAction{}, false
+	}
+	start, end := r.start, r.end
+	if start == end {
+		var st *ast.StructType
+		for _, n := range slices.Backward(r.enclosing()) {
+			if x, ok := n.(*ast.StructType); ok {
+				st = x
+				break
+			}
+		}
+		if st == nil {
+			return codeAction{}, false
+		}
+		start, end = st.Pos(), st.End()
+	}
+	type change struct {
+		pos, end token.Pos
+		text     string
+	}
+	var cs []change
+	failed := false
+	ast.Inspect(r.af, func(n ast.Node) bool {
+		x, ok := n.(*ast.StructType)
+		if !ok || failed {
+			return !failed
+		}
+		for _, f := range x.Fields.List {
+			if !(start <= f.End() && f.Pos() <= end) {
+				continue
+			}
+			name := ""
+			if len(f.Names) > 0 {
+				name = f.Names[0].Name
+			} else if id, ok := f.Type.(*ast.Ident); ok {
+				name = id.Name
+			}
+			if name == "" {
+				continue
+			}
+			cur := ""
+			if f.Tag != nil {
+				cur = f.Tag.Value
+			}
+			res, ok := retag(name, cur, remove)
+			if !ok {
+				failed = true // gopls fails the command on a tag it cannot parse
+				return false
+			}
+			switch {
+			case res == "" && f.Tag != nil:
+				cs = append(cs, change{f.Type.End(), f.Tag.End(), ""})
+			case res != "" && f.Tag == nil:
+				cs = append(cs, change{f.Type.End(), f.Type.End(), " " + res})
+			case res != "" && res != f.Tag.Value:
+				cs = append(cs, change{f.Tag.Pos(), f.Tag.End(), res})
+			}
+		}
+		return true
+	})
+	if failed {
+		return codeAction{}, false
+	}
+	// A nested struct type comes after the field that holds it.
+	slices.SortStableFunc(cs, func(a, b change) int { return int(a.pos) - int(b.pos) })
+	var b bytes.Buffer
+	last := 0
+	for _, c := range cs {
+		b.Write(r.text[last:r.tf.Offset(c.pos)])
+		b.WriteString(c.text)
+		last = r.tf.Offset(c.end)
+	}
+	b.Write(r.text[last:])
+	after, err := format.Source(b.Bytes())
+	if err != nil {
+		return codeAction{}, false
+	}
+	title, kind := "Add struct tags", "refactor.rewrite.addTags"
+	if remove {
+		title, kind = "Remove struct tags", "refactor.rewrite.removeTags"
+	}
+	var es []textEdit
+	if e, ok := spanEdit(r, after); ok {
+		es = []textEdit{e}
+	}
+	return r.action(title, kind, es), true
+}
+
+// spanEdit is one edit that turns the text of r into after: it replaces
+// the bytes between the common prefix and the common suffix.
+func spanEdit(r *rewriteReq, after []byte) (textEdit, bool) {
+	a, b := r.text, after
+	p := 0
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	if p == len(a) && p == len(b) {
+		return textEdit{}, false
+	}
+	for p > 0 && !utf8.RuneStart(a[p]) {
+		p--
+	}
+	s := 0
+	for s < len(a)-p && s < len(b)-p && a[len(a)-1-s] == b[len(b)-1-s] {
+		s++
+	}
+	for s > 0 && !utf8.RuneStart(a[len(a)-s]) {
+		s--
+	}
+	return r.edit(r.tf.Pos(p), r.tf.Pos(len(a)-s), string(b[p:len(b)-s])), true
+}
+
+// tagTarget reports whether the selection is on a struct, or touches a
+// field of an enclosing or enclosed struct (a field with a tag, to remove
+// tags), as gopls decides whether to offer the struct tag actions.
+func tagTarget(r *rewriteReq, needTag bool) bool {
+	path := r.enclosing()
+	if len(path) == 0 {
+		return false
+	}
+	touches := func(st *ast.StructType) bool {
+		for _, f := range st.Fields.List {
+			if r.start <= f.End() && r.end >= f.Pos() && (!needTag || f.Tag != nil) {
+				return true
+			}
+		}
+		return false
+	}
+	inner := path[len(path)-1]
+	if _, ok := inner.(*ast.StructType); ok {
+		return true
+	}
+	for _, n := range path {
+		if st, ok := n.(*ast.StructType); ok && touches(st) {
+			return true
+		}
+	}
+	found := false
+	ast.Inspect(inner, func(n ast.Node) bool {
+		if st, ok := n.(*ast.StructType); ok && touches(st) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// structTag is one key:"name,options" entry of a struct tag.
+type structTag struct {
+	key, name string
+	options   []string
+}
+
+// retag is the new tag literal of a field: all tags removed, or a json
+// tag added when there is none. It is false for a tag that does not parse
+// (the rules of github.com/fatih/structtag).
+func retag(field, lit string, remove bool) (string, bool) {
+	tag := ""
+	if lit != "" {
+		var err error
+		if tag, err = strconv.Unquote(lit); err != nil {
+			return "", false
+		}
+	}
+	tags, ok := parseTags(tag)
+	if !ok {
+		return "", false
+	}
+	if remove {
+		tags = nil
+	} else if !slices.ContainsFunc(tags, func(t structTag) bool { return t.key == "json" }) {
+		tags = append(tags, structTag{key: "json", name: snakeCase(field)})
+	}
+	if len(tags) == 0 {
+		return "", true
+	}
+	parts := make([]string, len(tags))
+	for i, t := range tags {
+		v := t.name
+		if len(t.options) > 0 {
+			v += "," + strings.Join(t.options, ",")
+		}
+		parts[i] = t.key + ":" + strconv.Quote(v)
+	}
+	return "`" + strings.Join(parts, " ") + "`", true
+}
+
+// parseTags parses a struct tag by the rules of github.com/fatih/structtag.
+func parseTags(tag string) ([]structTag, bool) {
+	var tags []structTag
+	for tag != "" {
+		tag = strings.TrimLeft(tag, " ")
+		if tag == "" {
+			break
+		}
+		i := 0
+		for i < len(tag) && tag[i] > ' ' && tag[i] != ':' && tag[i] != '"' && tag[i] != 0x7f {
+			i++
+		}
+		if i == 0 || i+1 >= len(tag) || tag[i] != ':' || tag[i+1] != '"' {
+			return nil, false
+		}
+		key := tag[:i]
+		tag = tag[i+1:]
+		i = 1
+		for i < len(tag) && tag[i] != '"' {
+			if tag[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(tag) {
+			return nil, false
+		}
+		v, err := strconv.Unquote(tag[:i+1])
+		if err != nil {
+			return nil, false
+		}
+		tag = tag[i+1:]
+		parts := strings.Split(v, ",")
+		t := structTag{key: key, name: parts[0]}
+		if len(parts) > 1 {
+			t.options = parts[1:]
+		}
+		tags = append(tags, t)
+	}
+	return tags, true
+}
+
+// snakeCase is a field name in snake_case, split into words by the rules
+// of github.com/fatih/camelcase: runs of lower case, upper case, digits and
+// other characters, with the last capital of a run moved to a following
+// lower case run (HTTPAddr is HTTP and Addr).
+func snakeCase(s string) string {
+	if !utf8.ValidString(s) {
+		return strings.ToLower(strings.Trim(s, "_"))
+	}
+	var runs [][]rune
+	last := 0
+	for _, c := range s {
+		class := 4
+		switch {
+		case unicode.IsLower(c):
+			class = 1
+		case unicode.IsUpper(c):
+			class = 2
+		case unicode.IsDigit(c):
+			class = 3
+		}
+		if class == last {
+			runs[len(runs)-1] = append(runs[len(runs)-1], c)
+		} else {
+			runs = append(runs, []rune{c})
+		}
+		last = class
+	}
+	for i := 0; i < len(runs)-1; i++ {
+		if len(runs[i]) > 0 && unicode.IsUpper(runs[i][0]) && unicode.IsLower(runs[i+1][0]) {
+			runs[i+1] = append([]rune{runs[i][len(runs[i])-1]}, runs[i+1]...)
+			runs[i] = runs[i][:len(runs[i])-1]
+		}
+	}
+	var words []string
+	for _, w := range runs {
+		if w := strings.Trim(string(w), "_"); w != "" {
+			words = append(words, strings.ToLower(w))
+		}
+	}
+	return strings.Join(words, "_")
 }

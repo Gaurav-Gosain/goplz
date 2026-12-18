@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -157,6 +158,92 @@ func TestFillSwitch(t *testing.T) {
 		for p, want := range tc.want {
 			if got := actionsAt(t, c, f, p[0], p[1], []string{"refactor.rewrite"}); got != want {
 				t.Errorf("file %d, %d:%d:\n got %s\nwant %s", i, p[0], p[1], got, want)
+			}
+		}
+	}
+}
+
+// TestStructTags compares the add and remove struct tag actions with
+// gopls 0.24 by the text after the edits (gopls sends a diff of the
+// reformatted file, goplz one edit). The gopls edits are those that its
+// gopls.modify_tags command applies, with no dialog.
+func TestStructTags(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const src = "package tg\n\nimport \"time\"\n\ntype User struct {\n\tID        int\n\tFirstName string `xml:\"first\"`\n\tlastSeen  int\n\tHTTPAddr  string `json:\"addr,omitempty\"`\n\tEmbedded\n\tA, B int\n}\n\ntype Embedded struct{}\n\ntype Empty struct{}\n\ntype Nest struct {\n\tInner struct {\n\t\tDeepX int\n\t}\n\tV2Name, X_Y int\n\t*Embedded\n\ttime.Time\n\tURLs []string `yaml:\"u\" json:\"urls,omitempty\"`\n\tZ_W  int\n\tX中2  int\n}\n\nfunc local() {\n\ttype pt struct {\n\t\tXPos, YPos int\n\t}\n\t_ = pt{}\n}\n"
+	dir := writeTree(t, map[string]string{"go.mod": "module example.com/tg\n\ngo 1.22\n", "t.go": src})
+	f := filepath.Join(dir, "t.go")
+	c := startServer(t, env)
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(f), "languageId": "go", "version": 1, "text": src}})
+	apply := func(es []textEdit) string {
+		slices.SortStableFunc(es, func(a, b textEdit) int {
+			if a.Range.Start.Line != b.Range.Start.Line {
+				return b.Range.Start.Line - a.Range.Start.Line
+			}
+			return b.Range.Start.Character - a.Range.Start.Character
+		})
+		s := []byte(src)
+		for _, e := range es {
+			at := func(p lspPos) int { return offsetOf(s, p.Line, byteCol(lineAt(s, p.Line), p.Character)) }
+			a, b := at(e.Range.Start), at(e.Range.End)
+			s = slices.Concat(s[:a], []byte(e.NewText), s[b:])
+		}
+		return string(s)
+	}
+	for _, w := range []struct {
+		rng   lspRange
+		gopls string
+	}{
+		{lspRange{lspPos{5, 2}, lspPos{5, 2}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[5,14,5,14,\"    `json:\\\"id\\\"`\"],[6,30,6,30,\" json:\\\"first_name\\\"\"],[7,13,7,13,\"t    `json:\\\"las\"],[7,14,7,14,\"_seen\\\"`\"],[9,2,9,2,\"mbedded  `json:\\\"e\"],[9,9,9,9,\"\\\"`\"],[10,5,10,5,\"     \"],[10,9,10,9,\" `json:\\\"a\\\"`\"]]}]"},
+		{lspRange{lspPos{6, 2}, lspPos{6, 2}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[5,14,5,14,\"    `json:\\\"id\\\"`\"],[6,30,6,30,\" json:\\\"first_name\\\"\"],[7,13,7,13,\"t    `json:\\\"las\"],[7,14,7,14,\"_seen\\\"`\"],[9,2,9,2,\"mbedded  `json:\\\"e\"],[9,9,9,9,\"\\\"`\"],[10,5,10,5,\"     \"],[10,9,10,9,\" `json:\\\"a\\\"`\"]]},{\"title\":\"Remove struct tags\",\"kind\":\"refactor.rewrite.removeTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[6,17,6,31,\"\"],[8,17,8,41,\"\"]]}]"},
+		{lspRange{lspPos{4, 6}, lspPos{4, 6}}, "[]"},
+		{lspRange{lspPos{15, 6}, lspPos{15, 6}}, "[]"},
+		{lspRange{lspPos{5, 0}, lspPos{7, 0}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[5,14,5,14,\"    `json:\\\"id\\\"`\"],[6,22,6,22,\":\\\"first\\\" json\"],[6,29,6,29,\"_name\"]]},{\"title\":\"Remove struct tags\",\"kind\":\"refactor.rewrite.removeTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[6,17,6,31,\"\"]]}]"},
+		{lspRange{lspPos{15, 11}, lspPos{15, 11}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[]},{\"title\":\"Remove struct tags\",\"kind\":\"refactor.rewrite.removeTags\",\"command\":\"gopls.modify_tags\",\"edits\":[]}]"},
+		{lspRange{lspPos{19, 3}, lspPos{19, 3}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[19,11,19,11,\" `json:\\\"deep_x\\\"`\"],[20,2,20,2,\" `json:\\\"inner\\\"`\"]]}]"},
+		{lspRange{lspPos{18, 2}, lspPos{18, 2}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[19,11,19,11,\" `json:\\\"deep_x\\\"`\"],[20,2,20,2,\" `json:\\\"inner\\\"`\"],[21,16,21,16,\" `json:\\\"v_2_name\\\"`\"],[25,9,25,9,\"      `json:\\\"z_w\\\"`\"],[26,9,26,9,\"      `json:\\\"x_中_2\\\"`\"]]}]"},
+		{lspRange{lspPos{21, 2}, lspPos{24, 3}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[21,16,21,16,\" `json:\\\"v_2_name\\\"`\"]]},{\"title\":\"Remove struct tags\",\"kind\":\"refactor.rewrite.removeTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[24,14,24,47,\"\"]]}]"},
+		{lspRange{lspPos{31, 3}, lspPos{31, 3}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[31,16,31,16,\" `json:\\\"x_pos\\\"`\"]]}]"},
+		{lspRange{lspPos{24, 2}, lspPos{24, 2}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[19,11,19,11,\" `json:\\\"deep_x\\\"`\"],[20,2,20,2,\" `json:\\\"inner\\\"`\"],[21,16,21,16,\" `json:\\\"v_2_name\\\"`\"],[25,9,25,9,\"      `json:\\\"z_w\\\"`\"],[26,9,26,9,\"      `json:\\\"x_中_2\\\"`\"]]},{\"title\":\"Remove struct tags\",\"kind\":\"refactor.rewrite.removeTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[24,14,24,47,\"\"]]}]"},
+		{lspRange{lspPos{29, 0}, lspPos{33, 0}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[31,16,31,16,\" `json:\\\"x_pos\\\"`\"]]}]"},
+		{lspRange{lspPos{25, 1}, lspPos{25, 1}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[19,11,19,11,\" `json:\\\"deep_x\\\"`\"],[20,2,20,2,\" `json:\\\"inner\\\"`\"],[21,16,21,16,\" `json:\\\"v_2_name\\\"`\"],[25,9,25,9,\"      `json:\\\"z_w\\\"`\"],[26,9,26,9,\"      `json:\\\"x_中_2\\\"`\"]]}]"},
+		{lspRange{lspPos{26, 1}, lspPos{26, 1}}, "[{\"title\":\"Add struct tags\",\"kind\":\"refactor.rewrite.addTags\",\"command\":\"gopls.modify_tags\",\"edits\":[[19,11,19,11,\" `json:\\\"deep_x\\\"`\"],[20,2,20,2,\" `json:\\\"inner\\\"`\"],[21,16,21,16,\" `json:\\\"v_2_name\\\"`\"],[25,9,25,9,\"      `json:\\\"z_w\\\"`\"],[26,9,26,9,\"      `json:\\\"x_中_2\\\"`\"]]}]"},
+	} {
+		var want []struct {
+			Title string
+			Edits [][]any
+		}
+		if err := json.Unmarshal([]byte(w.gopls), &want); err != nil {
+			t.Fatal(err)
+		}
+		var got []codeAction
+		raw := c.call("textDocument/codeAction", map[string]any{
+			"textDocument": map[string]any{"uri": pathURI(f)},
+			"range":        w.rng,
+			"context":      map[string]any{"diagnostics": []any{}, "only": []string{"refactor.rewrite.addTags", "refactor.rewrite.removeTags"}},
+		})
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte("null")) {
+			t.Errorf("%v: null in %s", w.rng, raw)
+		}
+		if len(got) != len(want) {
+			t.Errorf("%v: got %d actions, want %d (%s)", w.rng, len(got), len(want), raw)
+			continue
+		}
+		for i := range want {
+			var es []textEdit
+			for _, e := range want[i].Edits {
+				n := func(k int) int { return int(e[k].(float64)) }
+				es = append(es, textEdit{Range: lspRange{lspPos{n(0), n(1)}, lspPos{n(2), n(3)}}, NewText: e[4].(string)})
+			}
+			if got[i].Title != want[i].Title {
+				t.Errorf("%v: action %d is %q, want %q", w.rng, i, got[i].Title, want[i].Title)
+			}
+			if g, w2 := apply(got[i].Edit.Changes[pathURI(f)]), apply(es); g != w2 {
+				t.Errorf("%v: %s gives\n%s\nwant\n%s", w.rng, want[i].Title, g, w2)
 			}
 		}
 	}
