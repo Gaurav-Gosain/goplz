@@ -93,7 +93,7 @@ func (s *server) documentHighlight(path string, pos lspPos) (any, error) {
 	})
 	out := []highlight{}
 	add := func(id *ast.Ident, kind int) {
-		p := c.fset.Position(id.Pos())
+		p := c.fset.PositionFor(id.Pos(), false)
 		if p.Filename != path {
 			return
 		}

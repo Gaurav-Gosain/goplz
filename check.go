@@ -476,7 +476,7 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 			if !ok {
 				return
 			}
-			p := te.Fset.Position(te.Pos)
+			p := te.Fset.PositionFor(te.Pos, false)
 			if !c.bodies[p.Filename] {
 				return
 			}

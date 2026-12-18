@@ -278,7 +278,7 @@ func headerLen(src []byte) int {
 	for _, d := range af.Decls {
 		end = max(end, d.End())
 	}
-	off := fset.Position(end).Offset
+	off := fset.PositionFor(end, false).Offset
 	if i := bytes.IndexByte(src[off:], '\n'); i >= 0 {
 		return off + i + 1
 	}
@@ -326,7 +326,7 @@ func (s *server) fillStruct(uri, path string, rng lspRange) (codeAction, bool) {
 		return a, false
 	}
 	qual := fileQualifier(c, af)
-	line := tf.Line(cl.Pos()) - 1
+	line := tf.PositionFor(cl.Pos(), false).Line - 1
 	ls := lineAt(text, line)
 	indent := ls[:len(ls)-len(bytes.TrimLeft(ls, " \t"))]
 	var b strings.Builder
@@ -346,7 +346,7 @@ func (s *server) fillStruct(uri, path string, rng lspRange) (codeAction, bool) {
 	b.Write(indent)
 	b.WriteString("}")
 	lb, rb := tf.Offset(cl.Lbrace), tf.Offset(cl.Rbrace)+1
-	r := rangeOf(text, tf.Line(cl.Lbrace)-1, lb-offsetOf(text, tf.Line(cl.Lbrace)-1, 0), tf.Line(cl.Rbrace)-1, rb-offsetOf(text, tf.Line(cl.Rbrace)-1, 0))
+	r := rangeOf(text, tf.PositionFor(cl.Lbrace, false).Line-1, lb-offsetOf(text, tf.PositionFor(cl.Lbrace, false).Line-1, 0), tf.PositionFor(cl.Rbrace, false).Line-1, rb-offsetOf(text, tf.PositionFor(cl.Rbrace, false).Line-1, 0))
 	a = codeAction{Title: "Fill " + types.TypeString(tv.Type, qual), Kind: "refactor.rewrite.fillStruct"}
 	a.Edit.Changes = map[string][]textEdit{uri: {{Range: r, NewText: b.String()}}}
 	return a, true

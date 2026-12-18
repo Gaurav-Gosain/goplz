@@ -51,7 +51,7 @@ func (s *server) documentSymbols(path string) (any, error) {
 		return []docSymbol{}, nil
 	}
 	rng := func(a, b token.Pos) lspRange {
-		p, q := fset.Position(a), fset.Position(b)
+		p, q := fset.PositionFor(a, false), fset.PositionFor(b, false)
 		return rangeOf(text, p.Line-1, p.Column-1, q.Line-1, q.Column-1)
 	}
 	out := []docSymbol{}
@@ -150,7 +150,7 @@ func exprString(fset *token.FileSet, text []byte, e ast.Node) string {
 	if e == nil {
 		return ""
 	}
-	a, b := fset.Position(e.Pos()).Offset, fset.Position(e.End()).Offset
+	a, b := fset.PositionFor(e.Pos(), false).Offset, fset.PositionFor(e.End(), false).Offset
 	if a < 0 || b > len(text) || a > b {
 		return ""
 	}
@@ -180,7 +180,7 @@ func symbolsOf(c *checked, fileIdx func(string) int) []symRec {
 		return nil
 	}
 	add := func(name, container string, kind int, pos token.Pos) {
-		p := c.fset.Position(pos)
+		p := c.fset.PositionFor(pos, false)
 		out = append(out, symRec{Name: name, Container: container, Kind: kind, F: fileIdx(p.Filename), L: p.Line - 1, C: p.Column - 1})
 	}
 	scope := c.pkg.Scope()

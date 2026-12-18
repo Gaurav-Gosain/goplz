@@ -470,7 +470,7 @@ func localRefs(c *checked, obj types.Object, includeDecl bool, b *locBuilder) {
 	visit := func(m map[*ast.Ident]types.Object, decl bool) {
 		for id, o := range m {
 			if o == obj && (includeDecl || !decl) {
-				p := c.fset.Position(id.Pos())
+				p := c.fset.PositionFor(id.Pos(), false)
 				b.add(p.Filename, p.Line-1, p.Column-1, len(id.Name))
 			}
 		}
@@ -818,7 +818,7 @@ func (s *server) docWords(c *checked, obj types.Object, b *locBuilder) {
 			if af, fset := s.declFile(c, obj, p); af != nil {
 				for _, d := range af.Decls {
 					if gd, ok := d.(*ast.GenDecl); ok && len(gd.Specs) == 1 && gd.Doc != nil {
-						q := fset.Position(gd.Specs[0].Pos())
+						q := fset.PositionFor(gd.Specs[0].Pos(), false)
 						if q.Line == p.Line {
 							doc = gd.Doc
 						}
@@ -843,7 +843,7 @@ func (s *server) docWords(c *checked, obj types.Object, b *locBuilder) {
 			at := i + j
 			end := at + len(name)
 			if (at == 0 || !isIdentByte(text[at-1])) && (end == len(text) || !isIdentByte(text[end])) {
-				q := fset.Position(cm.Pos())
+				q := fset.PositionFor(cm.Pos(), false)
 				b.add(q.Filename, q.Line-1, q.Column-1+at, len(name))
 			}
 			i = end

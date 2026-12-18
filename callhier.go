@@ -70,10 +70,10 @@ func (s *server) funcItem(c *checked, fn *types.Func, files map[string]*parsedFi
 	if pf != nil {
 		for _, d := range pf.af.Decls {
 			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Name.Name != fn.Name() || pf.fset.Position(fd.Name.Pos()).Line != p.Line {
+			if !ok || fd.Name.Name != fn.Name() || pf.fset.PositionFor(fd.Name.Pos(), false).Line != p.Line {
 				continue
 			}
-			a, z := pf.fset.Position(fd.Pos()), pf.fset.Position(fd.End())
+			a, z := pf.fset.PositionFor(fd.Pos(), false), pf.fset.PositionFor(fd.End(), false)
 			it.Range = rangeOf(pf.text, a.Line-1, a.Column-1, z.Line-1, z.Column-1)
 			break
 		}
@@ -154,7 +154,7 @@ func (s *server) incomingCalls(it callItem) (any, error) {
 			continue
 		}
 		pos := func(q token.Pos) lspPos {
-			pp := tf.Position(q)
+			pp := tf.PositionFor(q, false)
 			return lspPos{pp.Line - 1, utf16Col(lineAt(text, pp.Line-1), pp.Column-1)}
 		}
 		from := callItem{Name: fd.Name.Name, Kind: skFunction, Detail: af.Name.Name, URI: l.URI,
@@ -225,7 +225,7 @@ func (s *server) outgoingCalls(it callItem) (any, error) {
 			byFunc[callee] = len(order)
 			order = append(order, callee)
 		}
-		pp := tf.Position(id.Pos())
+		pp := tf.PositionFor(id.Pos(), false)
 		ranges[callee] = append(ranges[callee], rangeOf(text, pp.Line-1, pp.Column-1, pp.Line-1, pp.Column-1+len(id.Name)))
 		return true
 	})

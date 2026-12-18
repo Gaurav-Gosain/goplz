@@ -100,7 +100,7 @@ func (s *server) semanticTokens(path string, first, last int) (any, error) {
 	}
 	// emitSpan emits a token that may cross lines, one token per line.
 	emitSpan := func(off, n, typ int) {
-		line := tf.Line(tf.Pos(off)) - 1
+		line := tf.PositionFor(tf.Pos(off), false).Line - 1
 		col := off - tf.Offset(tf.LineStart(line+1))
 		for n > 0 {
 			ls := lineAt(text, line)
@@ -120,7 +120,7 @@ func (s *server) semanticTokens(path string, first, last int) (any, error) {
 			break
 		}
 		off := sf.Offset(pos)
-		line := sf.Line(pos) - 1
+		line := sf.PositionFor(pos, false).Line - 1
 		if last >= 0 && line > last {
 			break
 		}

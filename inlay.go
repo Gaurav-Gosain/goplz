@@ -37,11 +37,11 @@ func (s *server) inlayHints(path string, rng lspRange) (any, error) {
 	tf := c.fset.File(af.Pos())
 	first, last := rng.Start.Line, rng.End.Line
 	at := func(p token.Pos) lspPos {
-		pp := tf.Position(p)
+		pp := tf.PositionFor(p, false)
 		return lspPos{pp.Line - 1, utf16Col(lineAt(text, pp.Line-1), pp.Column-1)}
 	}
 	inRange := func(n ast.Node) bool {
-		return tf.Line(n.End())-1 >= first && tf.Line(n.Pos())-1 <= last
+		return tf.PositionFor(n.End(), false).Line-1 >= first && tf.PositionFor(n.Pos(), false).Line-1 <= last
 	}
 	qual := fileQualifier(c, af)
 	typeHint := func(id *ast.Ident) {
@@ -52,7 +52,7 @@ func (s *server) inlayHints(path string, rng lspRange) (any, error) {
 		if !ok || v.Type() == nil || v.Type() == types.Typ[types.Invalid] {
 			return
 		}
-		if l := tf.Line(id.Pos()) - 1; l < first || l > last {
+		if l := tf.PositionFor(id.Pos(), false).Line - 1; l < first || l > last {
 			return
 		}
 		out = append(out, inlayHint{Position: at(id.End()), Label: types.TypeString(v.Type(), qual), Kind: ihType, PaddingLeft: true})
@@ -83,7 +83,7 @@ func (s *server) inlayHints(path string, rng lspRange) (any, error) {
 			}
 			ps := sig.Params()
 			for i, arg := range n.Args {
-				if l := tf.Line(arg.Pos()) - 1; l < first || l > last {
+				if l := tf.PositionFor(arg.Pos(), false).Line - 1; l < first || l > last {
 					continue
 				}
 				var name string

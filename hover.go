@@ -109,7 +109,7 @@ func (s *server) declNode(c *checked, obj types.Object) ast.Node {
 		return nil
 	}
 	at := func(n *ast.Ident) bool {
-		q := fset.Position(n.Pos())
+		q := fset.PositionFor(n.Pos(), false)
 		return q.Line == p.Line && q.Column == p.Column
 	}
 	var found ast.Node

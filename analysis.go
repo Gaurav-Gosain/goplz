@@ -193,19 +193,19 @@ func analyze(c *checked) []diag {
 }
 
 func toDiag(c *checked, name string, d analysis.Diagnostic) diag {
-	p := c.fset.Position(d.Pos)
+	p := c.fset.PositionFor(d.Pos, false)
 	end := p
 	if d.End.IsValid() {
-		end = c.fset.Position(d.End)
+		end = c.fset.PositionFor(d.End, false)
 	}
 	out := diag{File: p.Filename, Line: p.Line - 1, Col: p.Column - 1, EndLine: end.Line - 1, EndCol: end.Column - 1, Msg: d.Message, Source: name, Severity: 2}
 	for _, sf := range d.SuggestedFixes {
 		f := fix{Msg: sf.Message}
 		for _, e := range sf.TextEdits {
-			a := c.fset.Position(e.Pos)
+			a := c.fset.PositionFor(e.Pos, false)
 			z := a
 			if e.End.IsValid() {
-				z = c.fset.Position(e.End)
+				z = c.fset.PositionFor(e.End, false)
 			}
 			f.Edits = append(f.Edits, fixEdit{File: a.Filename, Line: a.Line - 1, Col: a.Column - 1, EndLine: z.Line - 1, EndCol: z.Column - 1, NewText: string(e.NewText)})
 		}

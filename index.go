@@ -112,7 +112,7 @@ func buildIndex(c *checked) *Index {
 		if k == "" {
 			return
 		}
-		p := c.fset.Position(id.Pos())
+		p := c.fset.PositionFor(id.Pos(), false)
 		fi, ok := fileIdx[p.Filename]
 		if !ok {
 			fi = len(idx.Files)
@@ -167,7 +167,7 @@ func buildIndex(c *checked) *Index {
 		if rec.Key == "" {
 			continue
 		}
-		p := c.fset.Position(tn.Pos())
+		p := c.fset.PositionFor(tn.Pos(), false)
 		if fi, ok := fileIdx[p.Filename]; ok {
 			rec.F, rec.L, rec.C = fi, p.Line-1, p.Column-1
 		} else {
