@@ -115,7 +115,10 @@ type listed struct {
 	Name    string
 	GoFiles []string
 	Imports []string `json:",omitempty"` // resolved import paths
-	Error   string
+	// ImportMap maps an import path as written to the resolved path
+	// where they differ (the vendored packages of the standard library).
+	ImportMap map[string]string `json:",omitempty"`
+	Error     string
 }
 
 func newRealm(env []string, overlay string) *realm {
@@ -176,7 +179,7 @@ func (r *realm) list(dir string, missing []string) []byte {
 	// No -export: it compiles every package that the build cache lacks.
 	// Packages without export data are checked from source once and then
 	// read from the export cache.
-	args := []string{"list", "-e", "-deps", "-json=ImportPath,Dir,Name,GoFiles,Imports,Error"}
+	args := []string{"list", "-e", "-deps", "-json=ImportPath,Dir,Name,GoFiles,Imports,ImportMap,Error"}
 	if r.overlay != "" {
 		args = append(args, "-overlay", r.overlay)
 	}
@@ -294,7 +297,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 			files = append(files, af)
 		}
 	}
-	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir}
+	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir, ImportMap: l.ImportMap}
 	nerr := 0
 	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(err error) {
 		nerr++

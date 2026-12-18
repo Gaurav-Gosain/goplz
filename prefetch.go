@@ -126,7 +126,12 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 		if path == "unsafe" {
 			return types.Unsafe, nil
 		}
-		if j, ok := index[path]; ok && j >= 0 {
+		if m, ok := l.ImportMap[path]; ok {
+			path = m // as written to resolved: the standard library's vendored packages
+		}
+		// Only a dep waits: it is below i, so it gets a worker. A node at
+		// or above i may wait for a worker that this one holds.
+		if j, ok := index[path]; ok && j >= 0 && int(j) < i {
 			<-nodes[j].done
 			if p := nodes[j].pkg; p != nil {
 				return p, nil
