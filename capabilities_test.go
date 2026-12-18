@@ -32,6 +32,8 @@ func capabilityFor(method string) string {
 		return "callHierarchyProvider"
 	case strings.HasPrefix(method, "textDocument/semanticTokens/"):
 		return "semanticTokensProvider"
+	case method == "workspace/executeCommand":
+		return "executeCommandProvider"
 	case method == "workspace/symbol":
 		return "workspaceSymbolProvider"
 	}

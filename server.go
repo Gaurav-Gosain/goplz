@@ -186,6 +186,7 @@ type server struct {
 	workDone  atomic.Bool // the client takes work done progress
 	lineFold  atomic.Bool // the client folds whole lines only (lineFoldingOnly)
 	goprivate *string     // GOPRIVATE of the session, read on the first document link request
+	testLens  atomic.Bool // the client turned on the "test" code lens
 	// end closes when a panic ended the session (endSession).
 	end        chan struct{}
 	endOnce    sync.Once
@@ -380,6 +381,9 @@ func (s *server) handle(m *message) {
 					} `json:"foldingRange"`
 				} `json:"textDocument"`
 			} `json:"capabilities"`
+			InitializationOptions struct {
+				Codelenses map[string]bool `json:"codelenses"`
+			} `json:"initializationOptions"`
 			RootURI          string `json:"rootUri"`
 			WorkspaceFolders []struct {
 				URI string `json:"uri"`
@@ -388,6 +392,7 @@ func (s *server) handle(m *message) {
 		_ = json.Unmarshal(m.Params, &ip)
 		s.workDone.Store(ip.Capabilities.Window.WorkDoneProgress)
 		s.lineFold.Store(ip.Capabilities.TextDocument.FoldingRange.LineFoldingOnly)
+		s.testLens.Store(ip.InitializationOptions.Codelenses["test"])
 		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
 			ip.RootURI = ip.WorkspaceFolders[0].URI
 		}
@@ -417,6 +422,8 @@ func (s *server) handle(m *message) {
 				"foldingRangeProvider":       true,
 				"selectionRangeProvider":     true,
 				"documentLinkProvider":       map[string]any{},
+				"codeLensProvider":           map[string]any{},
+				"executeCommandProvider":     map[string]any{"commands": lensCommands},
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -656,6 +663,21 @@ func (s *server) handle(m *message) {
 	case "textDocument/documentLink":
 		s.mu.Lock()
 		res, err := s.documentLinks(path)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/codeLens":
+		s.mu.Lock()
+		res, err := s.codeLenses(p.TextDocument.URI, path)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "workspace/executeCommand":
+		var ep struct {
+			Command   string            `json:"command"`
+			Arguments []json.RawMessage `json:"arguments"`
+		}
+		_ = json.Unmarshal(m.Params, &ep)
+		s.mu.Lock()
+		res, err := s.executeCommand(ep.Command, ep.Arguments)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":

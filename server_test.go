@@ -28,6 +28,8 @@ type client struct {
 	// progress holds the work done progress the server sent: "create" and
 	// the kinds of $/progress values.
 	progress []string
+	// shown holds the window/showMessage texts the server sent.
+	shown []string
 }
 
 func startServer(t *testing.T, env []string) *client {
@@ -95,6 +97,16 @@ func (c *client) readLoop(cr io.Reader) {
 				c.mu.Lock()
 				c.progress = append(c.progress, kind)
 				c.mu.Unlock()
+				continue
+			}
+			if m.Method == "window/showMessage" || m.Method == "window/logMessage" {
+				var p struct{ Message string }
+				_ = json.Unmarshal(m.Params, &p)
+				if m.Method == "window/showMessage" {
+					c.mu.Lock()
+					c.shown = append(c.shown, p.Message)
+					c.mu.Unlock()
+				}
 				continue
 			}
 			if m.Method == "textDocument/publishDiagnostics" {

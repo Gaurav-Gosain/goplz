@@ -60,6 +60,9 @@ the index was still building.
 - Document links: import paths to pkg.go.dev (with the module version from
   go.mod), and http and https URLs and issue references such as
   golang/go#123 in comments and strings.
+- Code lenses: "run go generate" on a //go:generate line, and "run test"
+  and "run benchmark" on tests when the client turns on the test lens
+  (initializationOptions codelenses.test, off by default as in gopls).
 
 Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
 and type hierarchy, and Windows.
