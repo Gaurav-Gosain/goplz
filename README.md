@@ -41,7 +41,7 @@ the index was still building.
 - Document symbols and fuzzy workspace symbols.
 - Completion of names in scope, members, imported packages and packages that
   are not imported yet (the completion adds the import).
-- Formatting (gofmt) and organize imports.
+- Formatting (gofmt) of a file or of a range, and organize imports.
 - Inlay hints: the eight kinds of gopls (parameter names, variable types
   of :=, var and range, constant values, composite literal types and field
   names, inferred type arguments, ignored errors). The gopls "hints"

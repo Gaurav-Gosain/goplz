@@ -406,27 +406,28 @@ func (s *server) handle(m *message) {
 		}
 		s.reply(m, map[string]any{
 			"capabilities": map[string]any{
-				"textDocumentSync":           map[string]any{"openClose": true, "change": 1, "save": map[string]any{"includeText": false}},
-				"definitionProvider":         true,
-				"hoverProvider":              true,
-				"referencesProvider":         true,
-				"implementationProvider":     true,
-				"typeDefinitionProvider":     true,
-				"documentHighlightProvider":  true,
-				"documentFormattingProvider": true,
-				"signatureHelpProvider":      map[string]any{"triggerCharacters": []string{"(", ","}},
-				"renameProvider":             map[string]any{"prepareProvider": true},
-				"documentSymbolProvider":     true,
-				"workspaceSymbolProvider":    true,
-				"completionProvider":         map[string]any{"triggerCharacters": []string{"."}},
-				"codeActionProvider":         map[string]any{"codeActionKinds": codeActionKinds},
-				"inlayHintProvider":          true,
-				"callHierarchyProvider":      true,
-				"foldingRangeProvider":       true,
-				"selectionRangeProvider":     true,
-				"documentLinkProvider":       map[string]any{},
-				"codeLensProvider":           map[string]any{},
-				"executeCommandProvider":     map[string]any{"commands": lensCommands},
+				"textDocumentSync":                map[string]any{"openClose": true, "change": 1, "save": map[string]any{"includeText": false}},
+				"definitionProvider":              true,
+				"hoverProvider":                   true,
+				"referencesProvider":              true,
+				"implementationProvider":          true,
+				"typeDefinitionProvider":          true,
+				"documentHighlightProvider":       true,
+				"documentFormattingProvider":      true,
+				"documentRangeFormattingProvider": true,
+				"signatureHelpProvider":           map[string]any{"triggerCharacters": []string{"(", ","}},
+				"renameProvider":                  map[string]any{"prepareProvider": true},
+				"documentSymbolProvider":          true,
+				"workspaceSymbolProvider":         true,
+				"completionProvider":              map[string]any{"triggerCharacters": []string{"."}},
+				"codeActionProvider":              map[string]any{"codeActionKinds": codeActionKinds},
+				"inlayHintProvider":               true,
+				"callHierarchyProvider":           true,
+				"foldingRangeProvider":            true,
+				"selectionRangeProvider":          true,
+				"documentLinkProvider":            map[string]any{},
+				"codeLensProvider":                map[string]any{},
+				"executeCommandProvider":          map[string]any{"commands": lensCommands},
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -543,6 +544,15 @@ func (s *server) handle(m *message) {
 	case "textDocument/formatting":
 		s.mu.Lock()
 		res, err := s.formatting(path)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/rangeFormatting":
+		var rp struct {
+			Range lspRange `json:"range"`
+		}
+		_ = json.Unmarshal(m.Params, &rp)
+		s.mu.Lock()
+		res, err := s.rangeFormatting(path, rp.Range)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/codeAction":

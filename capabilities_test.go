@@ -26,6 +26,8 @@ func capabilityFor(method string) string {
 	switch {
 	case method == "textDocument/formatting":
 		return "documentFormattingProvider"
+	case method == "textDocument/rangeFormatting":
+		return "documentRangeFormattingProvider"
 	case method == "textDocument/prepareRename":
 		return "renameProvider" // with prepareProvider, checked in TestPrepareRename
 	case method == "textDocument/prepareCallHierarchy", strings.HasPrefix(method, "callHierarchy/"):
