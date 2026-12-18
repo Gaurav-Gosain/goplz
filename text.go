@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"bytes"
+	"go/token"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,36 @@ type lspRange struct {
 type location struct {
 	URI   string   `json:"uri"`
 	Range lspRange `json:"range"`
+}
+
+// posIn converts p of tf, whose source is text, to an LSP position. It
+// reads the line of p only, so a request that converts a position per node
+// stays linear in the size of the file (lineAt scans from the file start).
+func posIn(tf *token.File, text []byte, p token.Pos) lspPos {
+	pp := tf.PositionFor(p, false)
+	off := min(tf.Offset(p), len(text))
+	start := min(max(off-(pp.Column-1), 0), off)
+	line := text[start:]
+	if j := bytes.IndexByte(line, '\n'); j >= 0 {
+		line = line[:j]
+	}
+	return lspPos{pp.Line - 1, utf16Col(line, off-start)}
+}
+
+// rangeIn converts the positions a and b of tf to an LSP range (posIn).
+func rangeIn(tf *token.File, text []byte, a, b token.Pos) lspRange {
+	return lspRange{posIn(tf, text, a), posIn(tf, text, b)}
+}
+
+// lineStarts returns the offset of the start of each line of text.
+func lineStarts(text []byte) []int {
+	starts := []int{0}
+	for i, c := range text {
+		if c == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
 }
 
 // rangeOf converts byte positions to an LSP range on text.

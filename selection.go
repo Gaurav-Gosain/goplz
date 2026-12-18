@@ -2,8 +2,10 @@ package goplz
 
 import (
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
+	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -30,19 +32,24 @@ func (s *server) selectionRanges(path string, ps []lspPos) (any, error) {
 		return nil, nil
 	}
 	tf := fset.File(af.Pos())
-	rng := func(a, b token.Pos) lspRange {
-		p, q := tf.PositionFor(a, false), tf.PositionFor(b, false)
-		return rangeOf(text, p.Line-1, p.Column-1, q.Line-1, q.Column-1)
+	rng := func(a, b token.Pos) lspRange { return rangeIn(tf, text, a, b) }
+	starts := lineStarts(text)
+	lineOf := func(n int) []byte {
+		end := len(text)
+		if n+1 < len(starts) {
+			end = starts[n+1] - 1
+		}
+		return text[starts[n]:end]
 	}
 	out := make([]selRange, len(ps))
 	for i, p := range ps {
 		// gopls rejects the whole request for a position outside the text.
-		if p.Line < 0 || p.Line > strings.Count(string(text), "\n") || p.Character < 0 || p.Character > utf16Col(lineAt(text, p.Line), len(lineAt(text, p.Line))) {
+		if p.Line < 0 || p.Line >= len(starts) || p.Character < 0 || p.Character > utf16Col(lineOf(p.Line), len(lineOf(p.Line))) {
 			return nil, fmt.Errorf("position %d:%d is outside the file", p.Line, p.Character)
 		}
-		off := offsetOf(text, p.Line, byteCol(lineAt(text, p.Line), p.Character))
+		off := starts[p.Line] + byteCol(lineOf(p.Line), p.Character)
 		pos := tf.Pos(min(off, tf.Size()))
-		nodes, _ := astutil.PathEnclosingInterval(af, pos, pos)
+		nodes := enclosingPath(af, pos)
 		// One slice per position; the Parent links point into it.
 		chain := make([]selRange, len(nodes))
 		for j, n := range nodes {
@@ -56,4 +63,25 @@ func (s *server) selectionRanges(path string, ps []lspPos) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+// enclosingPath is astutil.PathEnclosingInterval(af, pos, pos), in time
+// that does not grow with the number of declarations: PathEnclosingInterval
+// sorts every child of the file on each call. At the file level it decides
+// from the children next to pos only (the package clause, the file doc and
+// the declarations), so a file with the declarations around pos gives the
+// same path; its file node is then replaced with af.
+func enclosingPath(af *ast.File, pos token.Pos) []ast.Node {
+	n := len(af.Decls)
+	i := sort.Search(n, func(i int) bool { return af.Decls[i].End() > pos })
+	if n <= 3 {
+		nodes, _ := astutil.PathEnclosingInterval(af, pos, pos)
+		return nodes
+	}
+	window := &ast.File{Doc: af.Doc, Package: af.Package, Name: af.Name, Decls: af.Decls[max(i-1, 0):min(i+2, n)]}
+	nodes, _ := astutil.PathEnclosingInterval(window, pos, pos)
+	if len(nodes) > 0 && nodes[len(nodes)-1] == window {
+		nodes[len(nodes)-1] = af
+	}
+	return nodes
 }

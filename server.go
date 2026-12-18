@@ -3,6 +3,7 @@ package goplz
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -189,7 +190,12 @@ type server struct {
 	testLens  atomic.Bool  // the client turned on the "test" code lens
 	hints     atomic.Int64 // the inlay hint kinds the client turned on (hint* bits)
 	// end closes when a panic ended the session (endSession).
-	end        chan struct{}
+	end chan struct{}
+	// ctx ends with the session (Serve returns): the go commands of the
+	// lens commands run in it.
+	ctx context.Context
+	// runs holds the lens commands that run now (executeCommand).
+	runs       sync.Map
 	endOnce    sync.Once
 	mu         sync.Mutex
 	docs       map[string]*doc
@@ -251,6 +257,9 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	defer s.stopTimers()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ctx = ctx
+	defer cancel()
 	msgs, errc := make(chan *message), make(chan error, 1)
 	go func() {
 		r := newReader(in)

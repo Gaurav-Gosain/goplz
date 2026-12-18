@@ -38,8 +38,7 @@ func (s *server) foldingRanges(path string, lineOnly bool) (any, error) {
 	line := func(p token.Pos) int { return tf.PositionFor(p, false).Line }
 	out := []foldRange{}
 	add := func(kind string, a, b token.Pos) {
-		p, q := tf.PositionFor(a, false), tf.PositionFor(b, false)
-		r := rangeOf(text, p.Line-1, p.Column-1, q.Line-1, q.Column-1)
+		r := rangeIn(tf, text, a, b)
 		out = append(out, foldRange{r.Start.Line, r.Start.Character, r.End.Line, r.End.Character, kind})
 	}
 	for _, g := range af.Comments {

@@ -47,8 +47,7 @@ func (s *server) documentLinks(path string) (any, error) {
 	tf := fset.File(af.Pos())
 	out := []docLink{}
 	add := func(target string, a, b int) {
-		p, q := tf.PositionFor(tf.Pos(a), false), tf.PositionFor(tf.Pos(b), false)
-		out = append(out, docLink{rangeOf(text, p.Line-1, p.Column-1, q.Line-1, q.Column-1), target})
+		out = append(out, docLink{rangeIn(tf, text, tf.Pos(a), tf.Pos(b)), target})
 	}
 	if len(af.Imports) > 0 {
 		gowork := ""

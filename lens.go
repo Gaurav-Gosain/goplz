@@ -3,6 +3,7 @@ package goplz
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -15,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -72,10 +75,7 @@ func (s *server) codeLenses(uri, path string) (any, error) {
 		return nil, nil
 	}
 	tf := fset.File(af.Pos())
-	at := func(p token.Pos, n int) lspRange {
-		a, b := tf.PositionFor(p, false), tf.PositionFor(p+token.Pos(n), false)
-		return rangeOf(text, a.Line-1, a.Column-1, b.Line-1, b.Column-1)
-	}
+	at := func(p token.Pos, n int) lspRange { return rangeIn(tf, text, p, p+token.Pos(n)) }
 	out := []codeLens{}
 	if s.testLens.Load() && strings.HasSuffix(path, "_test.go") {
 		var benches []string
@@ -163,6 +163,18 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		return nil, fmt.Errorf("%s: no arguments", command)
 	}
 	env := s.cfg.Env
+	// One run at a time for each lens: a second click while the first run
+	// is still going is an error.
+	key := command + "\x00" + string(args[0])
+	if _, busy := s.runs.LoadOrStore(key, true); busy {
+		return nil, fmt.Errorf("%s is already running with these arguments. Wait for it to end.", command)
+	}
+	started := false
+	defer func() {
+		if !started {
+			s.runs.Delete(key)
+		}
+	}()
 	switch command {
 	case cmdRunTests:
 		var a runTestsArgs
@@ -175,7 +187,11 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		if uriPath(a.URI) == "" {
 			return nil, fmt.Errorf("%s: %q is not a file URI", command, a.URI)
 		}
-		go s.runTests(env, filepath.Dir(realPath(uriPath(a.URI))), a.Tests, a.Benchmarks)
+		started = true
+		go func() {
+			defer s.runs.Delete(key)
+			s.runTests(env, filepath.Dir(realPath(uriPath(a.URI))), a.Tests, a.Benchmarks)
+		}()
 	case cmdGenerate:
 		var a generateArgs
 		if err := json.Unmarshal(args[0], &a); err != nil {
@@ -188,7 +204,9 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		if a.Recursive {
 			pattern, title = "./...", "Running go generate ./..."
 		}
+		started = true
 		go func() {
+			defer s.runs.Delete(key)
 			end := s.progress(title, "")
 			defer end()
 			if err := s.goPiped(env, realPath(uriPath(a.Dir)), "generate", "-x", pattern); err != nil {
@@ -251,26 +269,63 @@ func (s *server) goPiped(env []string, dir string, args ...string) error {
 	return s.goPipedTo(env, dir, nil, args...)
 }
 
+// goPipedTo runs the go command in the session context: when the session
+// ends, the go command and its children (a test binary) are killed.
 func (s *server) goPipedTo(env []string, dir string, also func(string), args ...string) error {
-	cmd := exec.Command("go", args...)
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir, cmd.Env = dir, env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	r, w := io.Pipe()
 	cmd.Stdout, cmd.Stderr = w, w
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sc := bufio.NewScanner(r)
-		for sc.Scan() {
-			s.logMessage(sc.Text())
+		pipeLines(r, func(line string) {
+			s.logMessage(line)
 			if also != nil {
-				also(sc.Text())
+				also(line)
 			}
-		}
+		})
 	}()
 	err := cmd.Run()
 	w.Close()
 	<-done
 	return err
+}
+
+// maxLogLine is the longest line of go command output that goes to the
+// client; the rest of a longer line is dropped.
+const maxLogLine = 1 << 20
+
+// pipeLines sends each line of r to emit, without its newline, and reads r
+// to its end, so the writer on the other side of a pipe never blocks. (A
+// bufio.Scanner stops at a line over its buffer size and leaves the go
+// command blocked on the pipe.)
+func pipeLines(r io.Reader, emit func(string)) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if n := maxLogLine - len(line); n > 0 {
+			line = append(line, chunk[:min(len(chunk), n)]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if len(line) > 0 {
+			emit(strings.TrimSuffix(string(line), "\n"))
+		}
+		line = line[:0]
+		if err != nil {
+			return
+		}
+	}
 }
 
 // showMessage sends window/showMessage: typ 1 error, 2 warning, 3 info.

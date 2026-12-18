@@ -91,10 +91,7 @@ func (s *server) inlayHints(path string, rng lspRange) (any, error) {
 	}
 	tf := c.fset.File(af.Pos())
 	first, last := rng.Start.Line, rng.End.Line
-	at := func(p token.Pos) lspPos {
-		pp := tf.PositionFor(p, false)
-		return lspPos{pp.Line - 1, utf16Col(lineAt(text, pp.Line-1), pp.Column-1)}
-	}
+	at := func(p token.Pos) lspPos { return posIn(tf, text, p) }
 	inRange := func(n ast.Node) bool {
 		return tf.PositionFor(n.End(), false).Line-1 >= first && tf.PositionFor(n.Pos(), false).Line-1 <= last
 	}
