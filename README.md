@@ -51,6 +51,8 @@ the index was still building.
 - Call hierarchy: incoming calls from the references index, outgoing calls
   from the body of the function.
 - Rename of objects declared in the workspace.
+- Folding ranges: comments, import and other groups, blocks, brackets, case
+  bodies and raw strings, the same ranges as gopls.
 
 Not yet supported: workspace-wide diagnostics, go.mod and go.work files, call
 and type hierarchy, and Windows.

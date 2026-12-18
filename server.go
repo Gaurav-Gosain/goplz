@@ -184,6 +184,7 @@ type server struct {
 	cfg      Config
 	out      *writer
 	workDone atomic.Bool // the client takes work done progress
+	lineFold atomic.Bool // the client folds whole lines only (lineFoldingOnly)
 	// end closes when a panic ended the session (endSession).
 	end        chan struct{}
 	endOnce    sync.Once
@@ -372,6 +373,11 @@ func (s *server) handle(m *message) {
 				Window struct {
 					WorkDoneProgress bool `json:"workDoneProgress"`
 				} `json:"window"`
+				TextDocument struct {
+					FoldingRange struct {
+						LineFoldingOnly bool `json:"lineFoldingOnly"`
+					} `json:"foldingRange"`
+				} `json:"textDocument"`
 			} `json:"capabilities"`
 			RootURI          string `json:"rootUri"`
 			WorkspaceFolders []struct {
@@ -380,6 +386,7 @@ func (s *server) handle(m *message) {
 		}
 		_ = json.Unmarshal(m.Params, &ip)
 		s.workDone.Store(ip.Capabilities.Window.WorkDoneProgress)
+		s.lineFold.Store(ip.Capabilities.TextDocument.FoldingRange.LineFoldingOnly)
 		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
 			ip.RootURI = ip.WorkspaceFolders[0].URI
 		}
@@ -406,6 +413,7 @@ func (s *server) handle(m *message) {
 				"codeActionProvider":         map[string]any{"codeActionKinds": codeActionKinds},
 				"inlayHintProvider":          true,
 				"callHierarchyProvider":      true,
+				"foldingRangeProvider":       true,
 				"semanticTokensProvider": map[string]any{
 					"legend": map[string]any{"tokenTypes": semTypes, "tokenModifiers": semMods},
 					"full":   true,
@@ -621,6 +629,11 @@ func (s *server) handle(m *message) {
 		} else {
 			res, err = s.outgoingCalls(cp.Item)
 		}
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/foldingRange":
+		s.mu.Lock()
+		res, err := s.foldingRanges(path, s.lineFold.Load())
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
