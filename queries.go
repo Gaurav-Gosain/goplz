@@ -737,9 +737,12 @@ func (s *server) rename(path string, pos lspPos, newName string) (any, error) {
 	if !token.IsIdentifier(newName) {
 		return nil, fmt.Errorf("%q is not a valid identifier", newName)
 	}
-	c, _, obj, err := s.objectAt(path, pos)
+	c, id, obj, err := s.objectAt(path, pos)
 	if err != nil {
 		return nil, err
+	}
+	if id == nil {
+		_, obj = docIdentAt(c, path, pos)
 	}
 	if obj == nil {
 		return nil, fmt.Errorf("no identifier at this position")

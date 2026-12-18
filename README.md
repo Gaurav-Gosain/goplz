@@ -50,7 +50,9 @@ the index was still building.
   literal, and the suggested fixes of the analyzers.
 - Call hierarchy: incoming calls from the references index, outgoing calls
   from the body of the function.
-- Rename of objects declared in the workspace.
+- Rename of objects declared in the workspace, also from the name in a doc
+  comment. Prepare rename shows the name before the edit and refuses
+  builtins, unsafe, "_" and import names.
 - Folding ranges: comments, import and other groups, blocks, brackets, case
   bodies and raw strings, the same ranges as gopls.
 - Selection ranges (expand selection): the syntax nodes around each cursor,

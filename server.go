@@ -406,7 +406,7 @@ func (s *server) handle(m *message) {
 				"documentHighlightProvider":  true,
 				"documentFormattingProvider": true,
 				"signatureHelpProvider":      map[string]any{"triggerCharacters": []string{"(", ","}},
-				"renameProvider":             true,
+				"renameProvider":             map[string]any{"prepareProvider": true},
 				"documentSymbolProvider":     true,
 				"workspaceSymbolProvider":    true,
 				"completionProvider":         map[string]any{"triggerCharacters": []string{"."}},
@@ -644,6 +644,11 @@ func (s *server) handle(m *message) {
 		_ = json.Unmarshal(m.Params, &sp)
 		s.mu.Lock()
 		res, err := s.selectionRanges(path, sp.Positions)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/prepareRename":
+		s.mu.Lock()
+		res, err := s.prepareRename(path, p.Position)
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "textDocument/hover":
