@@ -42,8 +42,11 @@ the index was still building.
 - Completion of names in scope, members, imported packages and packages that
   are not imported yet (the completion adds the import).
 - Formatting (gofmt) and organize imports.
-- Inlay hints: parameter names at calls and the types of variables that :=
-  and range declare.
+- Inlay hints: the eight kinds of gopls (parameter names, variable types
+  of :=, var and range, constant values, composite literal types and field
+  names, inferred type arguments, ignored errors). The gopls "hints"
+  setting selects them. Without it, parameter names and variable types
+  show.
 - Semantic tokens: names classified by the type check, plus keywords,
   comments, strings and numbers.
 - Code actions: add a missing import, remove an unused import, fill a struct

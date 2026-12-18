@@ -183,10 +183,11 @@ type doc struct {
 type server struct {
 	cfg       Config
 	out       *writer
-	workDone  atomic.Bool // the client takes work done progress
-	lineFold  atomic.Bool // the client folds whole lines only (lineFoldingOnly)
-	goprivate *string     // GOPRIVATE of the session, read on the first document link request
-	testLens  atomic.Bool // the client turned on the "test" code lens
+	workDone  atomic.Bool  // the client takes work done progress
+	lineFold  atomic.Bool  // the client folds whole lines only (lineFoldingOnly)
+	goprivate *string      // GOPRIVATE of the session, read on the first document link request
+	testLens  atomic.Bool  // the client turned on the "test" code lens
+	hints     atomic.Int64 // the inlay hint kinds the client turned on (hint* bits)
 	// end closes when a panic ended the session (endSession).
 	end        chan struct{}
 	endOnce    sync.Once
@@ -383,6 +384,7 @@ func (s *server) handle(m *message) {
 			} `json:"capabilities"`
 			InitializationOptions struct {
 				Codelenses map[string]bool `json:"codelenses"`
+				Hints      map[string]bool `json:"hints"`
 			} `json:"initializationOptions"`
 			RootURI          string `json:"rootUri"`
 			WorkspaceFolders []struct {
@@ -393,6 +395,7 @@ func (s *server) handle(m *message) {
 		s.workDone.Store(ip.Capabilities.Window.WorkDoneProgress)
 		s.lineFold.Store(ip.Capabilities.TextDocument.FoldingRange.LineFoldingOnly)
 		s.testLens.Store(ip.InitializationOptions.Codelenses["test"])
+		s.hints.Store(int64(hintSet(ip.InitializationOptions.Hints)))
 		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
 			ip.RootURI = ip.WorkspaceFolders[0].URI
 		}
