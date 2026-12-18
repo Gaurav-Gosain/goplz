@@ -52,7 +52,8 @@ the index was still building.
 - Code actions: add a missing import, remove an unused import, fill a struct
   literal, and the suggested fixes of the analyzers.
 - Rewrites: change the quotes of a string, invert an if statement, split or
-  join a list on lines, and remove a dot import.
+  join a list on lines, remove a dot import, and add the missing cases of a
+  switch.
 - Call hierarchy: incoming calls from the references index, outgoing calls
   from the body of the function.
 - Rename of objects declared in the workspace, also from the name in a doc

@@ -2,8 +2,11 @@ package goplz
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +23,28 @@ type rewriteReq struct {
 	text       []byte
 	uri        string
 	start, end token.Pos
+	tvs        map[ast.Expr]types.TypeAndValue // expression types, checked on demand
+}
+
+// tv is the type and value of e. The lean check keeps no expression
+// types, so tv checks e on demand in the scope where it is.
+func (r *rewriteReq) tv(e ast.Expr) (types.TypeAndValue, bool) {
+	if r.tvs == nil {
+		r.tvs = map[ast.Expr]types.TypeAndValue{}
+	}
+	if tv, ok := r.tvs[e]; ok {
+		return tv, true
+	}
+	if types.CheckExpr(r.c.fset, r.c.pkg, e.Pos(), e, &types.Info{Types: r.tvs}) != nil {
+		return types.TypeAndValue{}, false
+	}
+	tv, ok := r.tvs[e]
+	return tv, ok
+}
+
+func (r *rewriteReq) typeOf(e ast.Expr) types.Type {
+	tv, _ := r.tv(e)
+	return tv.Type
 }
 
 // rewriteReqFor returns the request for rng in path, or false when the file
@@ -90,6 +115,9 @@ func (s *server) rewrites(uri, path string, rng lspRange, only []string) []codeA
 		return nil
 	}
 	var out []codeAction
+	if wants(only, "refactor.rewrite.fillSwitch") {
+		out = append(out, fillSwitch(&r)...)
+	}
 	add := func(kind string, f func(*rewriteReq) (codeAction, bool)) {
 		if wants(only, kind) {
 			if a, ok := f(&r); ok {
@@ -391,4 +419,291 @@ func eliminateDotImport(r *rewriteReq) (codeAction, bool) {
 		return true
 	})
 	return r.action("Eliminate dot import", "refactor.rewrite.eliminateDotImport", es), true
+}
+
+// fillSwitch offers, for each switch around the selection with no default
+// case, the cases it lacks, as gopls does: the constants of the named type
+// of an expression switch, or the accessible concrete types that implement
+// the interface of a type switch. A default case that panics follows.
+func fillSwitch(r *rewriteReq) []codeAction {
+	var out []codeAction
+	qual := fileQualifier(r.c, r.af)
+	ast.Inspect(r.af, func(n ast.Node) bool {
+		if n == nil || n.End() < r.start || n.Pos() > r.end {
+			return false
+		}
+		var title string
+		var es []textEdit
+		switch n := n.(type) {
+		case *ast.SwitchStmt:
+			title, es = fillExprSwitch(r, n, qual)
+		case *ast.TypeSwitchStmt:
+			title, es = fillTypeSwitch(r, n, qual)
+		}
+		if title != "" {
+			out = append(out, r.action(title, "refactor.rewrite.fillSwitch", es))
+		}
+		return true
+	})
+	return out
+}
+
+func hasDefault(body *ast.BlockStmt) bool {
+	for _, cl := range body.List {
+		if cc, ok := cl.(*ast.CaseClause); ok && cc.List == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func fillExprSwitch(r *rewriteReq, st *ast.SwitchStmt, qual types.Qualifier) (string, []textEdit) {
+	if st.Tag == nil || hasDefault(st.Body) {
+		return "", nil
+	}
+	named, ok := r.typeOf(st.Tag).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return "", nil
+	}
+	have := map[*types.Const]bool{}
+	for _, cl := range st.Body.List {
+		for _, e := range cl.(*ast.CaseClause).List {
+			if tv, _ := r.tv(e); tv.Value == nil {
+				continue
+			}
+			if sel, ok := e.(*ast.SelectorExpr); ok {
+				e = sel.Sel
+			}
+			if id, ok := e.(*ast.Ident); ok {
+				if k, ok := r.c.info.Uses[id].(*types.Const); ok {
+					have[k] = true
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	scope := named.Obj().Pkg().Scope()
+	for _, name := range scope.Names() {
+		k, ok := scope.Lookup(name).(*types.Const)
+		if !ok || k.Pkg() != r.c.pkg && !k.Exported() || !types.Identical(k.Type(), named.Obj().Type()) || have[k] {
+			continue
+		}
+		writeCase(&b, k.Pkg(), k.Name(), false, r.c.pkg, qual)
+	}
+	if b.Len() == 0 {
+		return "", nil
+	}
+	es := defaultCase(r, &b, named, st.Tag, st.Body.Rbrace)
+	es = append(es, r.edit(st.Body.Rbrace, st.Body.Rbrace, b.String()))
+	return "Add cases for " + types.TypeString(named, qual), es
+}
+
+func fillTypeSwitch(r *rewriteReq, st *ast.TypeSwitchStmt, qual types.Qualifier) (string, []textEdit) {
+	if hasDefault(st.Body) {
+		return "", nil
+	}
+	var x, shown ast.Expr // the interface value, and what the default case prints
+	switch a := st.Assign.(type) {
+	case *ast.ExprStmt:
+		if ta, ok := a.X.(*ast.TypeAssertExpr); ok {
+			x, shown = ta.X, ta.X
+		}
+	case *ast.AssignStmt:
+		if ta, ok := a.Rhs[0].(*ast.TypeAssertExpr); ok {
+			x, shown = ta.X, a.Lhs[0]
+		}
+	}
+	if x == nil {
+		return "", nil
+	}
+	named, ok := r.typeOf(x).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return "", nil // (error has no package)
+	}
+	type caseType struct {
+		named *types.Named
+		ptr   bool
+	}
+	have := map[caseType]bool{}
+	for _, cl := range st.Body.List {
+		for _, e := range cl.(*ast.CaseClause).List {
+			tv, ok := r.tv(e)
+			if !ok || !tv.IsType() {
+				continue
+			}
+			t, ptr := tv.Type, false
+			if p, ok := t.(*types.Pointer); ok {
+				t, ptr = p.Elem(), true
+			}
+			if n, ok := t.(*types.Named); ok {
+				have[caseType{n, ptr}] = true
+			}
+		}
+	}
+	var b strings.Builder
+	scope := named.Obj().Pkg().Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		// (An alias has type *types.Alias, so the key below stays nil.)
+		if _, ok := obj.(*types.TypeName); !ok || types.IsInterface(obj.Type()) {
+			continue
+		}
+		if obj.Pkg() != r.c.pkg && !obj.Exported() {
+			continue
+		}
+		var key caseType
+		if types.AssignableTo(obj.Type(), named.Obj().Type()) {
+			key.named, _ = obj.Type().(*types.Named)
+		} else if types.AssignableTo(types.NewPointer(obj.Type()), named.Obj().Type()) {
+			key.named, _ = obj.Type().(*types.Named)
+			key.ptr = true
+		}
+		if key.named == nil || have[key] {
+			continue
+		}
+		writeCase(&b, key.named.Obj().Pkg(), key.named.Obj().Name(), key.ptr, r.c.pkg, qual)
+	}
+	if b.Len() == 0 {
+		return "", nil
+	}
+	es := defaultCase(r, &b, named, shown, st.Body.Rbrace)
+	es = append(es, r.edit(st.Body.Rbrace, st.Body.Rbrace, b.String()))
+	return "Add cases for " + types.TypeString(named, qual), es
+}
+
+// writeCase writes "case [*][pkg.]Name:" for fillSwitch.
+func writeCase(b *strings.Builder, pkg *types.Package, name string, ptr bool, here *types.Package, qual types.Qualifier) {
+	if b.Len() > 0 {
+		b.WriteString("\t")
+	}
+	b.WriteString("case ")
+	if ptr {
+		b.WriteByte('*')
+	}
+	if pkg != here {
+		if q := qual(pkg); q != "" { // not a dot import
+			b.WriteString(q)
+			b.WriteByte('.')
+		}
+	}
+	b.WriteString(name)
+	b.WriteString(":\n")
+}
+
+// defaultCase writes the default case of fillSwitch: a panic that shows
+// the value when the tag is a dotted path, which is safe to evaluate
+// again. It returns the edits that import fmt for it.
+func defaultCase(r *rewriteReq, b *strings.Builder, named *types.Named, tag ast.Expr, rbrace token.Pos) []textEdit {
+	var dotted strings.Builder
+	var write func(e ast.Expr) bool
+	write = func(e ast.Expr) bool {
+		switch e := e.(type) {
+		case *ast.SelectorExpr:
+			if !write(e.X) {
+				return false
+			}
+			dotted.WriteByte('.')
+			dotted.WriteString(e.Sel.Name)
+			return true
+		case *ast.Ident:
+			dotted.WriteString(e.Name)
+			return true
+		}
+		return false
+	}
+	b.WriteString("\tdefault:\n")
+	typeName := named.Obj().Pkg().Name() + "." + named.Obj().Name()
+	if !write(tag) {
+		fmt.Fprintf(b, "\t\tpanic(%q)\n\t", "unexpected "+typeName)
+		return nil
+	}
+	prefix, es := addImport(r, "fmt", "fmt", "Sprintf", rbrace)
+	fmt.Fprintf(b, "\t\tpanic(%sSprintf(%q, %s))\n\t", prefix, "unexpected "+typeName+": %#v", dotted.String())
+	return es
+}
+
+// addImport is the qualifier for member of the package pkgpath at pos, and
+// the edits that import the package when the file lacks it (a port of
+// x/tools internal/refactor.AddImport).
+func addImport(r *rewriteReq, preferred, pkgpath, member string, pos token.Pos) (string, []textEdit) {
+	fileScope := r.c.info.Scopes[r.af]
+	if fileScope == nil {
+		return preferred + ".", nil
+	}
+	scope := fileScope.Innermost(pos)
+	if scope == nil {
+		scope = fileScope
+	}
+	for _, spec := range r.af.Imports {
+		pn := r.c.info.PkgNameOf(spec)
+		if pn == nil || pn.Imported().Path() != pkgpath {
+			continue
+		}
+		if pn.Name() == "." {
+			if s, _ := scope.LookupParent(member, pos); s == fileScope {
+				return "", nil
+			}
+		} else if _, obj := scope.LookupParent(pn.Name(), pos); obj == pn {
+			return pn.Name() + ".", nil
+		}
+	}
+	name := preferred
+	for i := 0; ; i++ {
+		if _, obj := scope.LookupParent(name, pos); obj == nil {
+			break
+		}
+		name = fmt.Sprintf("%s%d", preferred, i)
+	}
+	prefix := name + "."
+	if name == preferred && name == path.Base(pkgpath) {
+		name = ""
+	}
+	text := strconv.Quote(pkgpath)
+	if name != "" {
+		text = name + " " + text
+	}
+	var at token.Pos
+	var decl0 ast.Decl
+	if len(r.af.Decls) > 0 {
+		decl0 = r.af.Decls[0]
+		at = decl0.Pos()
+		switch d := decl0.(type) {
+		case *ast.GenDecl:
+			if d.Doc != nil {
+				at = d.Doc.Pos()
+			}
+		case *ast.FuncDecl:
+			if d.Doc != nil {
+				at = d.Doc.Pos()
+			}
+		}
+	} else {
+		at = r.af.FileEnd
+	}
+	if gd, ok := decl0.(*ast.GenDecl); ok && gd.Tok == token.IMPORT && gd.Rparen.IsValid() {
+		if maybeStd(pkgpath) && len(gd.Specs) > 0 {
+			first := gd.Specs[0].(*ast.ImportSpec)
+			at = first.Pos()
+			if !maybeStd(first.Path.Value) {
+				text += "\n"
+			}
+			text += "\n\t"
+		} else {
+			at = gd.Rparen
+			text = "\t" + text + "\n"
+		}
+	} else {
+		text = "import " + text + "\n\n"
+	}
+	return prefix, []textEdit{r.edit(at, at, text)}
+}
+
+// maybeStd reports whether path may be a standard library package: no dot
+// in its first segment. (It is also called on a quoted path, as in gopls.)
+func maybeStd(p string) bool {
+	slash := strings.IndexByte(p, '/')
+	if slash < 0 {
+		slash = len(p)
+	}
+	return !strings.Contains(p[:slash], ".") && p != "testdata"
 }

@@ -8,6 +8,43 @@ import (
 	"testing"
 )
 
+// actionsAt is the code actions at line:col of f as one JSON line in the
+// form of the gopls probe: title, kind and each edit as [line, col,
+// end line, end col, text].
+func actionsAt(t *testing.T, c *client, f string, line, col int, only []string) string {
+	t.Helper()
+	type flat struct {
+		Title string  `json:"title"`
+		Kind  string  `json:"kind"`
+		Edits [][]any `json:"edits"`
+	}
+	p := lspPos{line, col}
+	raw := c.call("textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": pathURI(f)},
+		"range":        lspRange{p, p},
+		"context":      map[string]any{"diagnostics": []any{}, "only": only},
+	})
+	var as []codeAction
+	if err := json.Unmarshal(raw, &as); err != nil {
+		t.Fatal(err)
+	}
+	out := []flat{}
+	for _, a := range as {
+		fl := flat{Title: a.Title, Kind: a.Kind}
+		for _, e := range a.Edit.Changes[pathURI(f)] {
+			fl.Edits = append(fl.Edits, []any{e.Range.Start.Line, e.Range.Start.Character, e.Range.End.Line, e.Range.End.Character, e.NewText})
+		}
+		out = append(out, fl)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
 // TestRewrites asks for the refactor.rewrite actions at points of one file
 // and compares them with the replies of gopls 0.24 (edits resolved):
 // change quote, invert if, split and join lines, and eliminate dot import.
@@ -23,38 +60,7 @@ func TestRewrites(t *testing.T) {
 	c := startServer(t, env)
 	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(f), "languageId": "go", "version": 1, "text": src}})
-	type flat struct {
-		Title string  `json:"title"`
-		Kind  string  `json:"kind"`
-		Edits [][]any `json:"edits"`
-	}
-	actions := func(line, col int, only []string) string {
-		p := lspPos{line, col}
-		raw := c.call("textDocument/codeAction", map[string]any{
-			"textDocument": map[string]any{"uri": pathURI(f)},
-			"range":        lspRange{p, p},
-			"context":      map[string]any{"diagnostics": []any{}, "only": only},
-		})
-		var as []codeAction
-		if err := json.Unmarshal(raw, &as); err != nil {
-			t.Fatal(err)
-		}
-		out := []flat{}
-		for _, a := range as {
-			fl := flat{Title: a.Title, Kind: a.Kind}
-			for _, e := range a.Edit.Changes[pathURI(f)] {
-				fl.Edits = append(fl.Edits, []any{e.Range.Start.Line, e.Range.Start.Character, e.Range.End.Line, e.Range.End.Character, e.NewText})
-			}
-			out = append(out, fl)
-		}
-		var b bytes.Buffer
-		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(out); err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSuffix(b.String(), "\n")
-	}
+	actions := func(line, col int, only []string) string { return actionsAt(t, c, f, line, col, only) }
 	for _, w := range []struct {
 		line, col int
 		want      string
@@ -104,5 +110,54 @@ func TestRewrites(t *testing.T) {
 	}
 	if got := actions(10, 5, []string{"quickfix"}); got != "[]" {
 		t.Errorf("only quickfix: got %s, want no rewrites", got)
+	}
+}
+
+// TestFillSwitch compares the fill switch actions with the replies of
+// gopls 0.24: constants of a named type, implementations of an interface,
+// nested switches, a tag that is not a dotted path, and each way to get
+// fmt for the default case (add it to a group, add a declaration, a fresh
+// name when fmt is shadowed, or the name of an existing import), and the
+// unexported constants of another package left out.
+func TestFillSwitch(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for i, tc := range []struct {
+		src  string
+		want map[[2]int]string
+	}{
+		{"package fs\n\nimport (\n\t\"time\"\n)\n\ntype Color int\n\nconst (\n\tRed Color = iota\n\tGreen\n\tBlue\n\tother = 9\n)\n\nconst hidden Color = 7\n\ntype Shape interface{ Area() float64 }\n\ntype Circle struct{}\n\nfunc (Circle) Area() float64 { return 0 }\n\ntype Square struct{}\n\nfunc (*Square) Area() float64 { return 0 }\n\ntype Alias = Circle\n\ntype holder struct{ c Color }\n\nfunc pick() Color { return Red }\n\nfunc F(c Color, s Shape, d time.Weekday, h holder, err error) {\n\tswitch c {\n\tcase Red:\n\t\tswitch d {\n\t\tcase time.Monday:\n\t\t}\n\t}\n\tswitch h.c {\n\t}\n\tswitch pick() {\n\t}\n\tswitch x := s.(type) {\n\tcase *Square:\n\t\t_ = x\n\t}\n\tswitch s.(type) {\n\tdefault:\n\t}\n\tswitch err.(type) {\n\t}\n\tswitch c {\n\tcase Green, Blue:\n\tdefault:\n\t}\n}\n", map[[2]int]string{
+			{34, 2}: "[{\"title\":\"Add cases for Color\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[3,1,3,1,\"\\\"fmt\\\"\\n\\t\"],[39,1,39,1,\"case Blue:\\n\\tcase Green:\\n\\tcase hidden:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected fs.Color: %#v\\\", c))\\n\\t\"]]}]",
+			{37, 3}: "[{\"title\":\"Add cases for Color\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[3,1,3,1,\"\\\"fmt\\\"\\n\\t\"],[39,1,39,1,\"case Blue:\\n\\tcase Green:\\n\\tcase hidden:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected fs.Color: %#v\\\", c))\\n\\t\"]]},{\"title\":\"Add cases for time.Weekday\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[3,1,3,1,\"\\\"fmt\\\"\\n\\t\"],[38,2,38,2,\"case time.Friday:\\n\\tcase time.Saturday:\\n\\tcase time.Sunday:\\n\\tcase time.Thursday:\\n\\tcase time.Tuesday:\\n\\tcase time.Wednesday:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected time.Weekday: %#v\\\", d))\\n\\t\"]]}]",
+			{40, 2}: "[{\"title\":\"Add cases for Color\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[3,1,3,1,\"\\\"fmt\\\"\\n\\t\"],[41,1,41,1,\"case Blue:\\n\\tcase Green:\\n\\tcase Red:\\n\\tcase hidden:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected fs.Color: %#v\\\", h.c))\\n\\t\"]]}]",
+			{42, 2}: "[{\"title\":\"Add cases for Color\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[43,1,43,1,\"case Blue:\\n\\tcase Green:\\n\\tcase Red:\\n\\tcase hidden:\\n\\tdefault:\\n\\t\\tpanic(\\\"unexpected fs.Color\\\")\\n\\t\"]]}]",
+			{44, 2}: "[{\"title\":\"Add cases for Shape\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[3,1,3,1,\"\\\"fmt\\\"\\n\\t\"],[47,1,47,1,\"case Circle:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected fs.Shape: %#v\\\", x))\\n\\t\"]]}]",
+			{48, 2}: "[]",
+			{51, 2}: "[]",
+			{54, 2}: "[]",
+		}},
+		{"package fs\n\nimport \"time\"\n\ntype C int\n\nconst (\n\tX C = iota\n\tY\n)\n\nfunc F(c C, d time.Weekday) {\n\tfmt := 1\n\t_ = fmt\n\tswitch c {\n\t}\n}\n", map[[2]int]string{
+			{14, 2}: "[{\"title\":\"Add cases for C\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[2,0,2,0,\"import fmt0 \\\"fmt\\\"\\n\\n\"],[15,1,15,1,\"case X:\\n\\tcase Y:\\n\\tdefault:\\n\\t\\tpanic(fmt0.Sprintf(\\\"unexpected fs.C: %#v\\\", c))\\n\\t\"]]}]",
+		}},
+		{"package fs\n\n// C is a kind.\ntype C int\n\nconst (\n\tX C = iota\n\tY\n)\n\nfunc F(c C) {\n\tswitch c {\n\t}\n}\n", map[[2]int]string{
+			{11, 2}: "[{\"title\":\"Add cases for C\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[2,0,2,0,\"import \\\"fmt\\\"\\n\\n\"],[12,1,12,1,\"case X:\\n\\tcase Y:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected fs.C: %#v\\\", c))\\n\\t\"]]}]",
+		}},
+		{"package fs\n\nimport f \"fmt\"\n\ntype C int\n\nconst (\n\tX C = iota\n\tY\n)\n\nfunc F(c C) {\n\tf.Println()\n\tswitch c {\n\t}\n}\n", map[[2]int]string{
+			{13, 2}: "[{\"title\":\"Add cases for C\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[14,1,14,1,\"case X:\\n\\tcase Y:\\n\\tdefault:\\n\\t\\tpanic(f.Sprintf(\\\"unexpected fs.C: %#v\\\", c))\\n\\t\"]]}]",
+		}},
+		{"package fs\n\nimport \"text/template/parse\"\n\nfunc F(n parse.NodeType) {\n\tswitch n {\n\tcase parse.NodeText:\n\t}\n}\n", map[[2]int]string{
+			{5, 2}: "[{\"title\":\"Add cases for parse.NodeType\",\"kind\":\"refactor.rewrite.fillSwitch\",\"edits\":[[2,0,2,0,\"import \\\"fmt\\\"\\n\\n\"],[7,1,7,1,\"case parse.NodeAction:\\n\\tcase parse.NodeBool:\\n\\tcase parse.NodeBreak:\\n\\tcase parse.NodeChain:\\n\\tcase parse.NodeCommand:\\n\\tcase parse.NodeComment:\\n\\tcase parse.NodeContinue:\\n\\tcase parse.NodeDot:\\n\\tcase parse.NodeField:\\n\\tcase parse.NodeIdentifier:\\n\\tcase parse.NodeIf:\\n\\tcase parse.NodeList:\\n\\tcase parse.NodeNil:\\n\\tcase parse.NodeNumber:\\n\\tcase parse.NodePipe:\\n\\tcase parse.NodeRange:\\n\\tcase parse.NodeString:\\n\\tcase parse.NodeTemplate:\\n\\tcase parse.NodeVariable:\\n\\tcase parse.NodeWith:\\n\\tdefault:\\n\\t\\tpanic(fmt.Sprintf(\\\"unexpected parse.NodeType: %#v\\\", n))\\n\\t\"]]}]",
+		}},
+	} {
+		dir := writeTree(t, map[string]string{"go.mod": "module example.com/fs\n\ngo 1.22\n", "f.go": tc.src})
+		f := filepath.Join(dir, "f.go")
+		c := startServer(t, env)
+		c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(f), "languageId": "go", "version": 1, "text": tc.src}})
+		for p, want := range tc.want {
+			if got := actionsAt(t, c, f, p[0], p[1], []string{"refactor.rewrite"}); got != want {
+				t.Errorf("file %d, %d:%d:\n got %s\nwant %s", i, p[0], p[1], got, want)
+			}
+		}
 	}
 }
