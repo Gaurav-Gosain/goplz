@@ -97,7 +97,7 @@ func (r *realm) prefetch(paths []string) {
 		})
 	}
 	wg.Wait()
-	sourceChecks.Add(int64(len(nodes)))
+	r.countSource(int64(len(nodes)), false)
 	// Keep none of the source-checked packages. A check reads those that
 	// the export cache took back from it, lazily; it checks the others
 	// (they had errors) from source again, against the same imports. A

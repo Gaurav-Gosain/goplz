@@ -36,8 +36,11 @@ func TestColdLoadNoCompile(t *testing.T) {
 	onList.Store(&hook)
 	defer onList.Store(nil)
 	aFile := filepath.Join(dir, "a", "a.go")
-	hover := func() string {
-		c := startServer(t, env)
+	// Each start has a Shared of its own: a new daemon. Its counters count
+	// its own checks only, not the work that other tests leave running.
+	hover := func() (string, int64, int64) {
+		sh := NewShared()
+		c := startServerWith(t, Config{Env: env, Shared: sh})
 		c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aSrc}})
 		var h struct {
@@ -46,25 +49,25 @@ func TestColdLoadNoCompile(t *testing.T) {
 		raw := c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": lspPos{8, 43}})
 		_ = json.Unmarshal(raw, &h)
 		c.call("shutdown", nil)
-		return h.Contents.Value
+		_, checks, serial := realmCounters(sh)
+		return h.Contents.Value, checks, serial
 	}
-	n0, s0 := sourceChecks.Load(), serialSourceChecks.Load()
-	if h := hover(); !strings.Contains(h, "B() string") {
+	h, first, serial := hover()
+	if !strings.Contains(h, "B() string") {
 		t.Fatalf("first hover: %q", h)
 	}
-	first := sourceChecks.Load() - n0
 	if first == 0 {
 		t.Errorf("the first start checked no dependency from source")
 	}
-	if n := serialSourceChecks.Load() - s0; n != 0 {
-		t.Errorf("the first start checked %d of %d dependencies one by one: want all in parallel (prefetch)", n, first)
+	if serial != 0 {
+		t.Errorf("the first start checked %d of %d dependencies one by one: want all in parallel (prefetch)", serial, first)
 	}
 	saves.Wait()
-	n1 := sourceChecks.Load()
-	if h := hover(); !strings.Contains(h, "B() string") {
+	h, n, _ := hover()
+	if !strings.Contains(h, "B() string") {
 		t.Fatalf("second hover: %q", h)
 	}
-	if n := sourceChecks.Load() - n1; n != 0 {
+	if n != 0 {
 		t.Errorf("the second start checked %d dependencies from source (the first %d): want 0", n, first)
 	}
 	mu.Lock()

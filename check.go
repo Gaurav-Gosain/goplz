@@ -57,6 +57,10 @@ type realm struct {
 	// exportReads counts the export files read by the realm and its
 	// children (tests).
 	exportReads atomic.Int64
+	// sourceChecks counts the dependencies checked from source;
+	// serialSourceChecks the ones that load checked one by one, outside a
+	// prefetch (tests).
+	sourceChecks, serialSourceChecks atomic.Int64
 	// exportBytes sums the sizes of the export files the realm read: the
 	// measure of its heap that bounds the shared realms (Shared.trimRealms).
 	exportBytes atomic.Int64
@@ -80,12 +84,16 @@ var childRealms atomic.Int64
 // checked from source.
 var onSourceError func(path string, err error)
 
-// serialSourceChecks counts the dependencies that load checked from
-// source one by one, outside prefetch (tests).
-var serialSourceChecks atomic.Int64
-
-// sourceChecks counts the dependencies checked from source (tests).
-var sourceChecks atomic.Int64
+// countSource counts n dependencies checked from source in r, and in its
+// base: tests sum the counters of a server's shared realms.
+func (r *realm) countSource(n int64, serial bool) {
+	for x := r; x != nil; x = x.base {
+		x.sourceChecks.Add(n)
+		if serial {
+			x.serialSourceChecks.Add(n)
+		}
+	}
+}
 
 func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *realm {
 	childRealms.Add(1)
@@ -277,8 +285,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	// No export data (not listed with -export, not in the export cache, or
 	// the package does not compile): its declarations from source, without
 	// function bodies.
-	sourceChecks.Add(1)
-	serialSourceChecks.Add(1)
+	r.countSource(1, true)
 	sources[path] = true
 	fset := r.fset // positions of its objects resolve through the realm
 	var files []*ast.File
