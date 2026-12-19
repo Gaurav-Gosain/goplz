@@ -766,7 +766,7 @@ func (s *server) rename(path string, pos lspPos, newName string) (any, error) {
 			}
 		}
 		if !inWS {
-			return nil, fmt.Errorf("cannot rename %s: package %s is not in the workspace", obj.Name(), obj.Pkg().Path())
+			return nil, fmt.Errorf("cannot rename %s: package %s is outside the workspace. You can rename only the names that the workspace declares", obj.Name(), obj.Pkg().Path())
 		}
 		defer s.reading()()
 		wanted := []string{k}
