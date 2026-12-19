@@ -11,6 +11,10 @@ import (
 	"syscall"
 )
 
+// dumpSignal makes a Go process write the stacks of its goroutines and
+// exit.
+var dumpSignal os.Signal = syscall.SIGQUIT
+
 // heapOnSignal writes a heap profile to path.N on each SIGUSR1, for the
 // memory gates (GOPLZ_HEAP).
 func heapOnSignal(path string, logf func(string, ...any)) {

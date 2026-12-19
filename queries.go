@@ -942,13 +942,33 @@ func decodeIndexes(r io.Reader) ([]*Index, error) {
 
 // ExecIndexer returns an Indexer that runs argv as a child process speaking
 // ServeIndex.
+// indexStall is how long an index worker may write nothing before it is
+// stopped. A var for tests.
+var indexStall = 10 * time.Minute
+
+// progressReader records the time of the last read that returned data.
+type progressReader struct {
+	r    io.Reader
+	last atomic.Int64
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
 func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 	return func(req IndexRequest) ([]*Index, error) {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		in, _ := json.Marshal(req)
 		cmd.Stdin = bytes.NewReader(in)
+		// The worker's stderr also goes to the daemon's: a stack dump of a
+		// worker that hangs must outlive the daemon.
 		var errb bytes.Buffer
-		cmd.Stderr = &errb
+		cmd.Stderr = io.MultiWriter(&errb, os.Stderr)
 		cmd.Env = slices.Clone(req.Env)
 		out, err := cmd.StdoutPipe()
 		if err != nil {
@@ -957,9 +977,38 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
-		idxs, derr := decodeIndexes(out)
-		if err := cmd.Wait(); err != nil {
-			return idxs, fmt.Errorf("index worker: %v: %s", err, errb.String())
+		// A worker that writes no index for indexStall dumps its stacks
+		// (SIGQUIT) and ends: the request that waits on it holds the
+		// session, and without this a hung worker hung the session for good.
+		pr := &progressReader{r: out}
+		pr.last.Store(time.Now().UnixNano())
+		stop := make(chan struct{})
+		go func() {
+			t := time.NewTicker(indexStall / 4)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					if time.Since(time.Unix(0, pr.last.Load())) > indexStall {
+						_ = cmd.Process.Signal(dumpSignal)
+						time.Sleep(5 * time.Second)
+						_ = cmd.Process.Kill()
+						return
+					}
+				}
+			}
+		}()
+		idxs, derr := decodeIndexes(pr)
+		err = cmd.Wait()
+		close(stop)
+		if err != nil {
+			e := errb.String()
+			if len(e) > 4000 {
+				e = e[:4000]
+			}
+			return idxs, fmt.Errorf("index worker: %v: %s", err, e)
 		}
 		return idxs, derr
 	}
