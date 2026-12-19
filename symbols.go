@@ -1,6 +1,7 @@
 package goplz
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/ast/astutil"
 )
@@ -227,18 +229,33 @@ func symbolsOf(c *checked, fileIdx func(string) int) []symRec {
 // the query must appear in order (case-insensitive); a prefix, a case
 // match and adjacent runes score higher.
 func fuzzyScore(query, name string) int {
-	if query == "" {
+	return newFuzzyQuery(query).score([]byte(name))
+}
+
+// fuzzyQuery is a query of fuzzyScore with its runes decoded once: scoring
+// a name allocates nothing.
+type fuzzyQuery struct {
+	s string
+	r []rune
+}
+
+func newFuzzyQuery(q string) fuzzyQuery { return fuzzyQuery{q, []rune(q)} }
+
+// score is fuzzyScore(q.s, string(name)).
+func (q fuzzyQuery) score(name []byte) int {
+	if q.s == "" {
 		return 1
 	}
-	q, n := []rune(query), []rune(name)
 	score, qi, run := 0, 0, 0
-	for i := 0; i < len(n) && qi < len(q); i++ {
-		if unicode.ToLower(n[i]) == unicode.ToLower(q[qi]) {
+	var prev rune
+	for i := 0; i < len(name) && qi < len(q.r); {
+		c, w := utf8.DecodeRune(name[i:])
+		if unicode.ToLower(c) == unicode.ToLower(q.r[qi]) {
 			s := 1 + run
-			if n[i] == q[qi] {
+			if c == q.r[qi] {
 				s++
 			}
-			if i == 0 || !unicode.IsLetter(n[i-1]) || unicode.IsUpper(n[i]) && !unicode.IsUpper(n[i-1]) {
+			if i == 0 || !unicode.IsLetter(prev) || unicode.IsUpper(c) && !unicode.IsUpper(prev) {
 				s += 2 // the start of a word
 			}
 			score += s
@@ -247,16 +264,59 @@ func fuzzyScore(query, name string) int {
 		} else {
 			run = 0
 		}
+		prev = c
+		i += w
 	}
-	if qi < len(q) {
+	if qi < len(q.r) {
 		return 0
 	}
-	if strings.EqualFold(query, name) {
+	if equalFoldBytes(q.s, name) {
 		score += 100
-	} else if strings.HasPrefix(strings.ToLower(name), strings.ToLower(query)) {
+	} else if hasPrefixLower(name, q.s) {
 		score += 20
 	}
 	return score
+}
+
+// equalFoldBytes is strings.EqualFold(s, string(b)).
+func equalFoldBytes(s string, b []byte) bool {
+	for s != "" && len(b) > 0 {
+		r1, w1 := utf8.DecodeRuneInString(s)
+		r2, w2 := utf8.DecodeRune(b)
+		if r1 != r2 && !foldEq(r1, r2) {
+			return false
+		}
+		s, b = s[w1:], b[w2:]
+	}
+	return s == "" && len(b) == 0
+}
+
+// foldEq reports whether r1 and r2 are equal under simple Unicode case
+// folding, as strings.EqualFold compares them.
+func foldEq(r1, r2 rune) bool {
+	for r := unicode.SimpleFold(r1); r != r1; r = unicode.SimpleFold(r) {
+		if r == r2 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPrefixLower is strings.HasPrefix(strings.ToLower(string(b)),
+// strings.ToLower(prefix)).
+func hasPrefixLower(b []byte, prefix string) bool {
+	for prefix != "" {
+		if len(b) == 0 {
+			return false
+		}
+		r1, w1 := utf8.DecodeRuneInString(prefix)
+		r2, w2 := utf8.DecodeRune(b)
+		if unicode.ToLower(r1) != unicode.ToLower(r2) {
+			return false
+		}
+		prefix, b = prefix[w1:], b[w2:]
+	}
+	return true
 }
 
 func (s *server) workspaceSymbols(query string) (any, error) {
@@ -278,18 +338,25 @@ func (s *server) workspaceSymbols(query string) (any, error) {
 	}
 	var hits []hit
 	seen := map[locKey]bool{}
+	q := newFuzzyQuery(query)
+	var qual []byte // reused: scoring a symbol allocates nothing
 	for _, sg := range idxs {
 		for i := range sg.n[secSyms] {
 			r := sg.sym(i)
-			name := string(r.Name)
-			sc := fuzzyScore(query, name)
+			sc := q.score(r.Name)
 			if sc == 0 {
 				// Also match the qualified name, as gopls does with
 				// "pkg.Name" queries.
-				if sc = fuzzyScore(query, lastSeg(string(r.Container))+"."+name); sc == 0 {
+				c := r.Container
+				if j := bytes.LastIndexByte(c, '/'); j >= 0 {
+					c = c[j+1:]
+				}
+				qual = append(append(append(qual[:0], c...), '.'), r.Name...)
+				if sc = q.score(qual); sc == 0 {
 					continue
 				}
 			}
+			name := string(r.Name)
 			file := sg.file(r.F)
 			k := locKey{file, r.L, r.U}
 			if seen[k] {
@@ -311,13 +378,6 @@ func (s *server) workspaceSymbols(query string) (any, error) {
 		out = append(out, hits[i].sym)
 	}
 	return out, err
-}
-
-func lastSeg(p string) string {
-	if i := strings.LastIndexAny(p, "/"); i >= 0 {
-		return p[i+1:]
-	}
-	return p
 }
 
 func itoa2(i int) string {
