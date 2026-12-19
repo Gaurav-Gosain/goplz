@@ -291,15 +291,16 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 		}
 		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), src, parser.SkipObjectResolution)
 		if af != nil {
-			// Bodies stay for the type check, which ignores them: with
-			// stripped bodies, generic functions and init would be
-			// errors, and imports used only in bodies unused.
+			emptyBodies(af)
 			files = append(files, af)
 		}
 	}
 	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir, ImportMap: l.ImportMap}
 	nerr := 0
 	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(err error) {
+		if softError(err) {
+			return // imports used only in the emptied bodies
+		}
 		nerr++
 		if f := onSourceError; f != nil {
 			f(path, err)

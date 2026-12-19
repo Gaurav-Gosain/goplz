@@ -24,7 +24,9 @@ type srcNode struct {
 }
 
 // prefetchWorkers bounds the parallel source checks (tests set it).
-var prefetchWorkers = runtime.GOMAXPROCS(0)
+// Each worker holds the syntax of a whole package: more workers raise the
+// daemon's peak memory more than they cut the time.
+var prefetchWorkers = min(runtime.GOMAXPROCS(0), 4)
 
 // prefetch checks from source, in parallel, the dependencies of paths that
 // have no export data and no export cache entry, and writes their export
@@ -147,6 +149,7 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 	for _, f := range l.GoFiles {
 		af, _ := parser.ParseFile(r.fset, filepath.Join(l.Dir, f), nil, parser.SkipObjectResolution)
 		if af != nil {
+			emptyBodies(af)
 			files = append(files, af)
 			n.files = append(n.files, r.fset.File(af.FileStart))
 		}
@@ -171,6 +174,9 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 		return r.load(l.Dir, path, map[string]bool{})
 	})
 	conf := types.Config{Importer: imp, Error: func(err error) {
+		if softError(err) {
+			return // imports used only in the emptied bodies
+		}
 		n.nerr++
 		if f := onSourceError; f != nil {
 			mu.Lock()
@@ -193,6 +199,25 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 		r.cached[n.path] = l
 		mu.Unlock()
 	}
+}
+
+// emptyBodies empties the bodies of the functions of f. A check that
+// ignores function bodies still needs a body for init and generic
+// functions; an empty one does, and the syntax of the old one is garbage
+// at once instead of when the package is done.
+func emptyBodies(f *ast.File) {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+			fd.Body = &ast.BlockStmt{Lbrace: fd.Body.Lbrace, Rbrace: fd.Body.Rbrace}
+		}
+	}
+}
+
+// softError reports a type error that leaves the type information
+// correct, such as an import that only the emptied bodies used.
+func softError(err error) bool {
+	te, ok := err.(types.Error)
+	return ok && te.Soft
 }
 
 type importerFunc func(path string) (*types.Package, error)
