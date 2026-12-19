@@ -125,7 +125,7 @@ func (s *server) peekGraph(path string) *graph {
 		return nil
 	}
 	overlay, dirty := s.overlayFile(), s.dirtyDocs()
-	go func() {
+	saves.Go(func() { // it writes the manifest: saves owns it
 		defer s.guard("graph refresh of " + root)
 		if _, err := s.graphAt(root, overlay, dirty); err != nil {
 			s.cfg.Log("graph of %s: %v", root, err)
@@ -133,7 +133,7 @@ func (s *server) peekGraph(path string) *graph {
 		si.mu.Lock()
 		delete(si.refresh, k)
 		si.mu.Unlock()
-	}()
+	})
 	return nil
 }
 
@@ -166,7 +166,7 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 	if overlay == "" {
 		// The manifest records the files on disk: only a graph without
 		// unsaved documents matches it.
-		go func() {
+		saves.Go(func() { // a write to the cache: saves owns it
 			defer s.guard("manifest of " + root)
 			if f := beforeManifestSave; f != nil {
 				f()
@@ -188,7 +188,7 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 				ent.man = nm
 			}
 			si.mu.Unlock()
-		}()
+		})
 	}
 	return g, nil
 }

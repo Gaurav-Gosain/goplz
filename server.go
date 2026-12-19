@@ -246,6 +246,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
+	defer s.stopTimers()
 	msgs, errc := make(chan *message), make(chan error, 1)
 	go func() {
 		r := newReader(in)
@@ -277,6 +278,20 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 			}
 			s.handle(m)
 		}
+	}
+}
+
+// stopTimers stops the pending diagnose runs: none starts after the
+// session ends. After a panic that holds the session lock the timers stay:
+// their runs wait on that lock for good and write nothing.
+func (s *server) stopTimers() {
+	if !s.mu.TryLock() {
+		return
+	}
+	defer s.mu.Unlock()
+	for k, t := range s.timers {
+		t.Stop()
+		delete(s.timers, k)
 	}
 }
 
