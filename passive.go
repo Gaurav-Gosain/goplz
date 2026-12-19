@@ -126,7 +126,21 @@ type paramInfo struct {
 	Label [2]int `json:"label"` // UTF-16 offsets into the signature label
 }
 
-// signatureHelp describes the call that encloses pos.
+// calleeName reports whether fun is a name: f, x.f, or f[T].
+func calleeName(fun ast.Expr) bool {
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return f.Sel != nil
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		return true
+	}
+	return false
+}
+
+// signatureHelp describes the call that encloses pos, or the call whose
+// callee name pos is on.
 func (s *server) signatureHelp(path string, pos lspPos) (any, error) {
 	c, err := s.checkedFor(path)
 	if err != nil {
@@ -144,6 +158,10 @@ func (s *server) signatureHelp(path string, pos lspPos) (any, error) {
 	for _, n := range nodes {
 		if ce, ok := n.(*ast.CallExpr); ok && ce.Lparen < p && (p <= ce.Rparen || !ce.Rparen.IsValid()) {
 			call = ce
+			break
+		}
+		if ce, ok := n.(*ast.CallExpr); ok && calleeName(ce.Fun) && ce.Fun.Pos() <= p && p <= ce.Fun.End() {
+			call = ce // the cursor is on the name of the callee, as gopls allows
 			break
 		}
 		if _, ok := n.(*ast.FuncLit); ok {
