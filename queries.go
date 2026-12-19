@@ -168,6 +168,9 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 		// unsaved documents matches it.
 		go func() {
 			defer s.guard("manifest of " + root)
+			if f := beforeManifestSave; f != nil {
+				f()
+			}
 			nm := newManifest(g, env, si.hasher)
 			// Export listings that realms of this root made before the
 			// manifest existed.
@@ -189,6 +192,10 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 	}
 	return g, nil
 }
+
+// beforeManifestSave, when set, runs before the manifest of a new graph
+// is made and saved (tests).
+var beforeManifestSave func()
 
 // cheapGraph returns the graph of root when it costs no go list: the graph
 // in memory, or one from a manifest whose stamps hold.
