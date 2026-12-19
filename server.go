@@ -205,6 +205,8 @@ type server struct {
 	roots      map[string]string         // file -> workspace root
 	wsRoot     string                    // the client's root folder
 	pendingImp map[string]bool           // file -> a pending worker run also checks importers
+	diagBusy   map[string]*diagRun       // file -> its diagnose run in flight
+	workBusy   map[string]*workRun       // package IDs -> their worker run in flight
 	workerVer  map[string]map[string]int // package ID -> open file -> version the worker saw
 	pubVer     map[string]int            // open file -> version of the last publish
 }
@@ -242,7 +244,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	defer os.RemoveAll(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, workerVer: map[string]map[string]int{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	msgs, errc := make(chan *message), make(chan error, 1)
 	go func() {
@@ -991,8 +993,48 @@ func (s *server) schedule(path string, delay time.Duration, withWorker bool) {
 	}
 	s.timers[path] = time.AfterFunc(delay, func() {
 		defer s.guard("diagnose " + path)
-		s.diagnose(path, withWorker)
+		s.diagnoseMerged(path, withWorker)
 	})
+}
+
+// diagRun is a diagnose run in flight: again asks for one more run when it
+// ends, worker for that run to include the worker.
+type diagRun struct{ again, worker bool }
+
+// diagnoseMerged runs diagnose unless a run for path is in flight; then it
+// asks that run for one more. A check of a large package can take minutes,
+// and without this every edit and save in that time queued its own run
+// behind the session lock.
+func (s *server) diagnoseMerged(path string, withWorker bool) {
+	s.mu.Lock()
+	if b := s.diagBusy[path]; b != nil {
+		b.again, b.worker = true, b.worker || withWorker
+		s.mu.Unlock()
+		return
+	}
+	b := &diagRun{}
+	s.diagBusy[path] = b
+	s.mu.Unlock()
+	done := false
+	defer func() {
+		if !done { // a panic: let later runs start
+			s.mu.Lock()
+			delete(s.diagBusy, path)
+			s.mu.Unlock()
+		}
+	}()
+	for {
+		s.diagnose(path, withWorker)
+		s.mu.Lock()
+		if !b.again {
+			delete(s.diagBusy, path)
+			done = true
+			s.mu.Unlock()
+			return
+		}
+		withWorker, b.again, b.worker = b.worker, false, false
+		s.mu.Unlock()
+	}
 }
 
 // scheduleWorker runs the whole-package check of path's package after
@@ -1014,7 +1056,7 @@ func (s *server) scheduleWorker(path string, delay time.Duration, importers bool
 		imp := s.pendingImp[path]
 		delete(s.pendingImp, path)
 		s.mu.Unlock()
-		s.diagnose(path, true)
+		s.diagnoseMerged(path, true)
 		if imp {
 			s.diagnoseImporters(path)
 		}
@@ -1083,6 +1125,21 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		return
 	}
 	s.mu.Lock()
+	key := ""
+	for _, m := range metas {
+		key += m.ID + "\x00"
+	}
+	if w := s.workBusy[key]; w != nil {
+		// One run of these packages at a time; the requests made while it
+		// runs merge into one more run with the newest metas.
+		w.again, w.metas = true, metas
+		if then != nil {
+			w.then = append(w.then, then)
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.workBusy[key] = &workRun{}
 	r := s.getRealm()
 	req := CheckRequest{File: file, Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
 	if r.base != nil {
@@ -1117,6 +1174,20 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		if then != nil {
 			defer then()
 		}
+		defer func() {
+			s.mu.Lock()
+			w := s.workBusy[key]
+			delete(s.workBusy, key)
+			s.mu.Unlock()
+			if w != nil && w.again {
+				thens := w.then
+				s.runWorker(w.metas, func() {
+					for _, f := range thens {
+						f()
+					}
+				})
+			}
+		}()
 		run := s.cfg.Worker
 		if run == nil {
 			run = RunCheck
@@ -1159,6 +1230,14 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 			s.publishPkg(m, live)
 		}
 	}()
+}
+
+// workRun is a worker run in flight: again asks for one more run of metas
+// when it ends, and then holds the callbacks of the merged requests.
+type workRun struct {
+	again bool
+	metas []*pkgMeta
+	then  []func()
 }
 
 // diagnoseImporters checks the workspace packages that import the package
