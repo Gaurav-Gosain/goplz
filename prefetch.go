@@ -98,40 +98,16 @@ func (r *realm) prefetch(paths []string) {
 	}
 	wg.Wait()
 	sourceChecks.Add(int64(len(nodes)))
-	// Keep only the packages that export data cannot give back: the nodes
-	// the export cache did not take (they had errors) and the nodes they
-	// import. A check reads the others back from the cache, lazily: a
-	// source check builds every object of a package, and keeping them made
-	// the daemon peak 80 MB higher on tuios.
-	keep := make([]bool, len(nodes))
-	var mark func(i int32)
-	mark = func(i int32) {
-		if keep[i] {
-			return
-		}
-		keep[i] = true
-		for _, d := range nodes[i].deps {
-			mark(d)
-		}
-	}
+	// Keep none of the source-checked packages. A check reads those that
+	// the export cache took back from it, lazily; it checks the others
+	// (they had errors) from source again, against the same imports. A
+	// source check builds every object of a package, and keeping them, or
+	// the imports of the ones with errors, raised the daemon's memory.
 	for i := range nodes {
-		if nodes[i].pkg != nil && r.exports[nodes[i].path].Export == "" {
-			mark(int32(i))
+		for _, f := range nodes[i].files {
+			r.fset.RemoveFile(f)
 		}
-	}
-	for i := range nodes {
-		n := &nodes[i]
-		if n.pkg == nil || !keep[i] {
-			for _, f := range n.files {
-				r.fset.RemoveFile(f) // no package that stays has positions in it
-			}
-			continue
-		}
-		if old := r.pkgs[n.path]; old != nil && old != n.pkg {
-			continue // other export data mentioned it already; those objects stay
-		}
-		r.pkgs[n.path] = n.pkg
-		r.read[n.path] = true
+		nodes[i].pkg = nil
 	}
 }
 
