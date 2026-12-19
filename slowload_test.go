@@ -32,8 +32,8 @@ func TestSlowLoadLeavesOtherSessions(t *testing.T) {
 	atC := map[string]any{"textDocument": map[string]any{"uri": pathURI(cFile)}, "position": find(t, cSrc, "Sprint", 0, 0)}
 	b.call("textDocument/hover", atC)
 
-	// The listing of the export data of package a's imports, which a check
-	// runs, waits until release.
+	// The listing of package a's imports, which a check runs, waits until
+	// release.
 	release := make(chan struct{})
 	var waiting atomic.Int32
 	// The paths compare resolved: TMPDIR can be a symbolic link.
@@ -45,7 +45,7 @@ func TestSlowLoadLeavesOtherSessions(t *testing.T) {
 	}
 	aDir := real(filepath.Dir(aFile))
 	hook := func(d string, args []string) {
-		if real(d) == aDir && slices.Contains(args, "-export") {
+		if real(d) == aDir && slices.Contains(args, "-deps") {
 			waiting.Add(1)
 			<-release
 		}
