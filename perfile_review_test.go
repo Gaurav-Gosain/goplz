@@ -3,6 +3,7 @@ package goplz
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
@@ -43,9 +44,13 @@ func TestPosInMatchesRangeOf(t *testing.T) {
 	}
 }
 
-// TestLinearPositions bounds the time of the per-file requests on a file of
-// 30,000 lines. A position conversion that scans from the file start makes
-// them quadratic: folding ranges then took 7 s.
+// TestLinearPositions runs the per-file requests on a file of 30,000 lines
+// and checks the work of each position conversion they use: posIn reads
+// the line of the position only, and enclosingPath walks at most three
+// declarations. (Counting the work of whole requests would count other
+// sessions too; TestPerFileConversions keeps the requests on these
+// conversions.) A conversion that scans from the file start made folding
+// ranges on this file take 7 s.
 func TestLinearPositions(t *testing.T) {
 	env := testEnv(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -73,11 +78,11 @@ func TestLinearPositions(t *testing.T) {
 		method string
 		params map[string]any
 	}{
+		{"textDocument/inlayHint", map[string]any{"textDocument": doc, "range": lspRange{lspPos{0, 0}, lspPos{lines, 0}}}},
 		{"textDocument/foldingRange", map[string]any{"textDocument": doc}},
 		{"textDocument/documentLink", map[string]any{"textDocument": doc}},
 		{"textDocument/codeLens", map[string]any{"textDocument": doc}},
 		{"textDocument/selectionRange", map[string]any{"textDocument": doc, "positions": ps}},
-		{"textDocument/inlayHint", map[string]any{"textDocument": doc, "range": lspRange{lspPos{0, 0}, lspPos{lines, 0}}}},
 	} {
 		start := time.Now()
 		raw := c.call(r.method, r.params)
@@ -87,8 +92,59 @@ func TestLinearPositions(t *testing.T) {
 		if err := json.Unmarshal(raw, &out); err != nil || len(out) == 0 {
 			t.Errorf("%s: no answer (%v): %.100s", r.method, err, raw)
 		}
-		if d > 3*time.Second {
-			t.Errorf("%s on %d lines took %v, want under 3s", r.method, lines, d)
+	}
+
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "big.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf := fset.File(af.Pos())
+	longest := 0
+	for _, l := range strings.Split(src, "\n") {
+		longest = max(longest, len(l))
+	}
+	for off := 0; off <= len(src); off += 7 {
+		if _, n := posInScan(tf, []byte(src), tf.Pos(off)); n > longest {
+			t.Fatalf("posIn at %d read %d bytes, more than the longest line (%d)", off, n, longest)
+		}
+		if _, n := enclosingPath(af, tf.Pos(off)); n > 3 {
+			t.Fatalf("enclosingPath at %d walked %d declarations, want at most 3", off, n)
+		}
+	}
+}
+
+// TestPerFileConversions keeps the per-file requests on the linear
+// position conversions: their files call no lineAt, rangeOf or offsetOf
+// (each scans from the file start), and no PathEnclosingInterval outside
+// enclosingPath (it sorts every top-level child on each call).
+func TestPerFileConversions(t *testing.T) {
+	scans := map[string]bool{"lineAt": true, "rangeOf": true, "offsetOf": true}
+	for _, name := range []string{"folding.go", "links.go", "lens.go", "selection.go", "inlay.go"} {
+		fset := token.NewFileSet()
+		af, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range af.Decls {
+			fd, _ := d.(*ast.FuncDecl)
+			ast.Inspect(d, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					if scans[f.Name] {
+						t.Errorf("%s: call of %s", fset.Position(call.Pos()), f.Name)
+					}
+				case *ast.SelectorExpr:
+					if f.Sel.Name == "PathEnclosingInterval" && (fd == nil || fd.Name.Name != "enclosingPath") {
+						t.Errorf("%s: call of PathEnclosingInterval outside enclosingPath", fset.Position(call.Pos()))
+					}
+				}
+				return true
+			})
 		}
 	}
 }
@@ -168,6 +224,11 @@ func TestHang(t *testing.T) {
 	if e := c.callErr("workspace/executeCommand", run); !strings.Contains(e, "already running") {
 		t.Errorf("second run: got error %q, want a refusal", e)
 	}
+	// The same lens with its arguments in another JSON form is the same run.
+	again := map[string]any{"command": "gopls.run_tests", "arguments": []any{map[string]any{"Tests": []string{"TestHang"}, "Benchmarks": []string{}, "URI": pathURI(filepath.Join(dir, "h", "h_test.go"))}}}
+	if e := c.callErr("workspace/executeCommand", again); !strings.Contains(e, "already running") {
+		t.Errorf("second run, other JSON: got error %q, want a refusal", e)
+	}
 	c.call("shutdown", nil)
 	_ = c.w.write(message{JSONRPC: "2.0", Method: "exit"})
 	for end := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(50 * time.Millisecond) {
@@ -192,7 +253,7 @@ func TestEnclosingPath(t *testing.T) {
 		for off := 0; off <= tf.Size(); off++ {
 			pos := tf.Pos(off)
 			want, _ := astutil.PathEnclosingInterval(af, pos, pos)
-			got := enclosingPath(af, pos)
+			got, _ := enclosingPath(af, pos)
 			if len(got) != len(want) {
 				t.Fatalf("%q at %d: got %d nodes, want %d", src, off, len(got), len(want))
 			}

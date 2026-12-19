@@ -97,15 +97,30 @@ func TestCodeLenses(t *testing.T) {
 		}
 	}
 
-	// A command needs a file URI: with none it would run in the daemon's
-	// directory.
-	for _, a := range []map[string]any{
-		{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": "", "Tests": []string{"TestPass"}}}},
-		{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": "untitled:Untitled-1", "Tests": []string{"TestPass"}}}},
-		{"command": "gopls.generate", "arguments": []any{map[string]any{"Dir": "", "Recursive": false}}},
+	// A command runs only in a workspace folder: with no file path it
+	// would run in the daemon's directory, with "file:///" in /.
+	tests := func(uri string) map[string]any {
+		return map[string]any{"command": "gopls.run_tests", "arguments": []any{map[string]any{"URI": uri, "Tests": []string{"TestPass"}}}}
+	}
+	generate := func(uri string) map[string]any {
+		return map[string]any{"command": "gopls.generate", "arguments": []any{map[string]any{"Dir": uri, "Recursive": false}}}
+	}
+	for _, w := range []struct {
+		args map[string]any
+		want string
+	}{
+		{tests(""), "is not a file URI"},
+		{tests("untitled:Untitled-1"), "is not a file URI"},
+		{tests("file://"), "is not a file URI"},
+		{tests("file:///"), "is not inside a workspace folder"},
+		{tests(pathURI(filepath.Join(filepath.Dir(dir), "x_test.go"))), "is not inside a workspace folder"},
+		{generate(""), "is not a file URI"},
+		{generate("file://"), "is not a file URI"},
+		{generate("file:///"), "is not inside a workspace folder"},
+		{generate(pathURI(filepath.Dir(dir))), "is not inside a workspace folder"},
 	} {
-		if e := c.callErr("workspace/executeCommand", a); !strings.Contains(e, "is not a file URI") {
-			t.Errorf("%v: got error %q, want a refusal", a, e)
+		if e := c.callErr("workspace/executeCommand", w.args); !strings.Contains(e, w.want) {
+			t.Errorf("%v: got error %q, want %q", w.args, e, w.want)
 		}
 	}
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(rt), "languageId": "go", "version": 1, "text": "package r\n// edited\n"}})

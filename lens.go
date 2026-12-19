@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -164,14 +165,18 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 	}
 	env := s.cfg.Env
 	// One run at a time for each lens: a second click while the first run
-	// is still going is an error.
-	key := command + "\x00" + string(args[0])
-	if _, busy := s.runs.LoadOrStore(key, true); busy {
-		return nil, fmt.Errorf("%s is already running with these arguments. Wait for it to end.", command)
-	}
+	// is still going is an error. claim takes the run for key.
+	var key string
 	started := false
+	claim := func(k string) error {
+		if _, busy := s.runs.LoadOrStore(k, true); busy {
+			return fmt.Errorf("%s is already running with these arguments. Wait for it to end.", command)
+		}
+		key = k
+		return nil
+	}
 	defer func() {
-		if !started {
+		if key != "" && !started {
 			s.runs.Delete(key)
 		}
 	}()
@@ -184,21 +189,29 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		if len(a.Tests)+len(a.Benchmarks) == 0 {
 			return nil, fmt.Errorf("No functions were provided")
 		}
-		if uriPath(a.URI) == "" {
-			return nil, fmt.Errorf("%s: %q is not a file URI", command, a.URI)
+		dir, err := s.commandDir(a.URI, true)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", command, err)
+		}
+		if err := claim(strings.Join([]string{command, dir, strings.Join(a.Tests, ","), strings.Join(a.Benchmarks, ",")}, "\x00")); err != nil {
+			return nil, err
 		}
 		started = true
 		go func() {
 			defer s.runs.Delete(key)
-			s.runTests(env, filepath.Dir(realPath(uriPath(a.URI))), a.Tests, a.Benchmarks)
+			s.runTests(env, dir, a.Tests, a.Benchmarks)
 		}()
 	case cmdGenerate:
 		var a generateArgs
 		if err := json.Unmarshal(args[0], &a); err != nil {
 			return nil, fmt.Errorf("%s: %v", command, err)
 		}
-		if uriPath(a.Dir) == "" {
-			return nil, fmt.Errorf("%s: %q is not a file URI", command, a.Dir)
+		dir, err := s.commandDir(a.Dir, false)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", command, err)
+		}
+		if err := claim(strings.Join([]string{command, dir, strconv.FormatBool(a.Recursive)}, "\x00")); err != nil {
+			return nil, err
 		}
 		pattern, title := ".", "Running go generate ."
 		if a.Recursive {
@@ -209,7 +222,7 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 			defer s.runs.Delete(key)
 			end := s.progress(title, "")
 			defer end()
-			if err := s.goPiped(env, realPath(uriPath(a.Dir)), "generate", "-x", pattern); err != nil {
+			if err := s.goPiped(env, dir, "generate", "-x", pattern); err != nil {
 				s.showMessage(1, "go generate "+pattern+": "+err.Error())
 			}
 		}()
@@ -217,6 +230,28 @@ func (s *server) executeCommand(command string, args []json.RawMessage) (any, er
 		return nil, fmt.Errorf("unknown command %s", command)
 	}
 	return nil, nil
+}
+
+// commandDir returns the directory a lens command runs in: uri itself, or
+// with file set the directory of the file uri. It must be an absolute path
+// inside a workspace folder of the session; anything else ("file://",
+// "file:///", another scheme) would run the go command elsewhere. The
+// caller holds s.mu.
+func (s *server) commandDir(uri string, file bool) (string, error) {
+	p := uriPath(uri)
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("%q is not a file URI", uri)
+	}
+	dir := realPath(p)
+	if file {
+		dir = filepath.Dir(dir)
+	}
+	for _, f := range s.folders { // s.mu is held (executeCommand)
+		if rel, err := filepath.Rel(f, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return dir, nil
+		}
+	}
+	return "", fmt.Errorf("%s is not inside a workspace folder", dir)
 }
 
 // runTests runs each test and benchmark alone, then reports how many failed

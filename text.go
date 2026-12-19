@@ -85,6 +85,13 @@ type location struct {
 // reads the line of p only, so a request that converts a position per node
 // stays linear in the size of the file (lineAt scans from the file start).
 func posIn(tf *token.File, text []byte, p token.Pos) lspPos {
+	pos, _ := posInScan(tf, text, p)
+	return pos
+}
+
+// posInScan is posIn, and the number of bytes of text it read: the length
+// of the line of p at most.
+func posInScan(tf *token.File, text []byte, p token.Pos) (lspPos, int) {
 	pp := tf.PositionFor(p, false)
 	off := min(tf.Offset(p), len(text))
 	start := min(max(off-(pp.Column-1), 0), off)
@@ -92,7 +99,7 @@ func posIn(tf *token.File, text []byte, p token.Pos) lspPos {
 	if j := bytes.IndexByte(line, '\n'); j >= 0 {
 		line = line[:j]
 	}
-	return lspPos{pp.Line - 1, utf16Col(line, off-start)}
+	return lspPos{pp.Line - 1, utf16Col(line, off-start)}, len(line)
 }
 
 // rangeIn converts the positions a and b of tf to an LSP range (posIn).

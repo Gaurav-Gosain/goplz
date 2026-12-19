@@ -415,6 +415,10 @@ func TestRewriteReviewCatchers(t *testing.T) {
 		"n/n.go": "package n\n\nfunc f(_ int, b int) int { return b }\n\nfunc use() int {\n\treturn f(1, f(2, 3))\n}\n",
 		"s/s.go": "package s\n\ntype Shape interface{ Area() float64 }\n\ntype Gen[T any] struct{}\n\nfunc (Gen[T]) Area() float64 { return 0 }\n\ntype Sq struct{}\n\nfunc (Sq) Area() float64 { return 0 }\n\nfunc F(s Shape) {\n\tswitch s.(type) {\n\t}\n}\n",
 		"t/t.go": "package t\n\nfunc  messy( ) {\n}\n\ntype U struct {\n\tName string\n}\n",
+		"v/v.go": "package v\n\ntype V struct {\n\tName string `json:\"name\"`\n\n\tOther   int\n}\n",
+		"w/w.go": "package w\n\nvar  x = 1\ntype W struct{ A int }\n",
+		"x/x.go": "package x\n\ntype X struct {\n\tA int\n  // c\n\tB int\n\n\tC int\n}\n",
+		"y/y.go": "package y\n\ntype Y struct {\n\tA int `json:\"a\"`\n\tB map[string]int\n}\n",
 	}
 	dir := writeTree(t, files)
 	c := startServer(t, env)
@@ -475,5 +479,50 @@ func TestRewriteReviewCatchers(t *testing.T) {
 				t.Errorf("add tags edits line %d, outside the struct: %q", e.Range.Start.Line, e.NewText)
 			}
 		}
+	}
+	// Only the changed fields are formatted: Other has no tag to remove,
+	// so its line keeps its spaces.
+	as = ask("v/v.go", lspPos{3, 2}, []string{"refactor.rewrite.removeTags"}, 1)
+	if len(as) != 1 {
+		t.Fatalf("remove tags: got %v", kinds(as))
+	}
+	for _, es := range as[0].Edit.Changes {
+		for _, e := range es {
+			if e.Range.End.Line > 4 {
+				t.Errorf("remove tags edits lines %d-%d, past the changed field: %q", e.Range.Start.Line, e.Range.End.Line, e.NewText)
+			}
+		}
+	}
+	// gofmt merges the tag change with the unformatted line before the
+	// struct into one hunk: the edit cannot keep to the struct, so there
+	// is no action.
+	if as := ask("w/w.go", lspPos{3, 17}, []string{"refactor.rewrite.addTags"}, 1); len(as) != 0 {
+		t.Errorf("w.go: got %d actions (%v), want none", len(as), as)
+	}
+	// The same when another field's edit could be kept: the action would
+	// add some tags only.
+	if as := ask("x/x.go", lspPos{3, 2}, []string{"refactor.rewrite.addTags"}, 1); len(as) != 0 {
+		t.Errorf("x.go: got %d actions (%v), want none", len(as), as)
+	}
+	// A field before the changed one in the same block moves its tag to
+	// the new column: its line is part of the edit.
+	yf := filepath.Join(dir, "y/y.go")
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(yf), "languageId": "go", "version": 1, "text": files["y/y.go"]}})
+	raw := c.call("textDocument/codeAction", map[string]any{"textDocument": map[string]any{"uri": pathURI(yf)}, "range": lspRange{lspPos{4, 1}, lspPos{4, 17}},
+		"context": map[string]any{"diagnostics": []any{}, "only": []string{"refactor.rewrite.addTags"}, "triggerKind": 1}})
+	var ys []codeAction
+	if err := json.Unmarshal(raw, &ys); err != nil {
+		t.Fatal(err)
+	}
+	realigned := false
+	for _, a := range ys {
+		for _, es := range a.Edit.Changes {
+			for _, e := range es {
+				realigned = realigned || strings.Contains(e.NewText, "\tA int            `json:\"a\"`\n\tB map[string]int `json:\"b\"`")
+			}
+		}
+	}
+	if len(ys) != 1 || !realigned {
+		t.Errorf("y.go: got %s, want one action that aligns the tags of A and B", raw)
 	}
 }

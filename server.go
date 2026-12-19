@@ -195,7 +195,10 @@ type server struct {
 	// lens commands run in it.
 	ctx context.Context
 	// runs holds the lens commands that run now (executeCommand).
-	runs       sync.Map
+	runs sync.Map
+	// folders are the workspace folders of the session (initialize), real
+	// paths; the lens commands run inside them only.
+	folders    []string
 	endOnce    sync.Once
 	mu         sync.Mutex
 	docs       map[string]*doc
@@ -408,6 +411,20 @@ func (s *server) handle(m *message) {
 		if ip.RootURI == "" && len(ip.WorkspaceFolders) > 0 {
 			ip.RootURI = ip.WorkspaceFolders[0].URI
 		}
+		var folders []string
+		for _, u := range append([]string{ip.RootURI}, func() (us []string) {
+			for _, f := range ip.WorkspaceFolders {
+				us = append(us, f.URI)
+			}
+			return us
+		}()...) {
+			if p := uriPath(u); filepath.IsAbs(p) {
+				folders = append(folders, realDir(p))
+			}
+		}
+		s.mu.Lock()
+		s.folders = folders
+		s.mu.Unlock()
 		if ip.RootURI != "" {
 			s.mu.Lock()
 			s.wsRoot = realDir(uriPath(ip.RootURI))

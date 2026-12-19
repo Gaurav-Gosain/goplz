@@ -49,7 +49,7 @@ func (s *server) selectionRanges(path string, ps []lspPos) (any, error) {
 		}
 		off := starts[p.Line] + byteCol(lineOf(p.Line), p.Character)
 		pos := tf.Pos(min(off, tf.Size()))
-		nodes := enclosingPath(af, pos)
+		nodes, _ := enclosingPath(af, pos)
 		// One slice per position; the Parent links point into it.
 		chain := make([]selRange, len(nodes))
 		for j, n := range nodes {
@@ -70,18 +70,19 @@ func (s *server) selectionRanges(path string, ps []lspPos) (any, error) {
 // sorts every child of the file on each call. At the file level it decides
 // from the children next to pos only (the package clause, the file doc and
 // the declarations), so a file with the declarations around pos gives the
-// same path; its file node is then replaced with af.
-func enclosingPath(af *ast.File, pos token.Pos) []ast.Node {
+// same path; its file node is then replaced with af. walked is the number
+// of top-level declarations the walk saw.
+func enclosingPath(af *ast.File, pos token.Pos) (nodes []ast.Node, walked int) {
 	n := len(af.Decls)
 	i := sort.Search(n, func(i int) bool { return af.Decls[i].End() > pos })
 	if n <= 3 {
 		nodes, _ := astutil.PathEnclosingInterval(af, pos, pos)
-		return nodes
+		return nodes, n
 	}
 	window := &ast.File{Doc: af.Doc, Package: af.Package, Name: af.Name, Decls: af.Decls[max(i-1, 0):min(i+2, n)]}
-	nodes, _ := astutil.PathEnclosingInterval(window, pos, pos)
+	nodes, _ = astutil.PathEnclosingInterval(window, pos, pos)
 	if len(nodes) > 0 && nodes[len(nodes)-1] == window {
 		nodes[len(nodes)-1] = af
 	}
-	return nodes
+	return nodes, len(window.Decls)
 }

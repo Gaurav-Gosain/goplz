@@ -768,14 +768,29 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 		text     string
 	}
 	var cs []change
-	lo, hi := -1, -1 // the lines of the structs that change
+	// spans are the lines [lo, hi) of the old text that may change: each
+	// changed field with the fields next to it on adjacent lines, whose
+	// tags gofmt aligns with it.
+	type span struct{ lo, hi int }
+	var spans []span
+	line := func(p token.Pos) int { return r.tf.PositionFor(p, false).Line - 1 }
+	block := func(list []*ast.Field, i int) span {
+		a, b := i, i
+		for a > 0 && line(list[a-1].End()) == line(list[a].Pos())-1 {
+			a--
+		}
+		for b+1 < len(list) && line(list[b+1].Pos()) == line(list[b].End())+1 {
+			b++
+		}
+		return span{line(list[a].Pos()), line(list[b].End()) + 1}
+	}
 	failed := false
 	ast.Inspect(r.af, func(n ast.Node) bool {
 		x, ok := n.(*ast.StructType)
 		if !ok || failed {
 			return !failed
 		}
-		for _, f := range x.Fields.List {
+		for fi, f := range x.Fields.List {
 			if !(start <= f.End() && f.Pos() <= end) {
 				continue
 			}
@@ -797,10 +812,7 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 				failed = true // gopls fails the command on a tag it cannot parse
 				return false
 			}
-			if l := r.tf.PositionFor(x.Pos(), false).Line - 1; lo < 0 || l < lo {
-				lo = l
-			}
-			hi = max(hi, r.tf.PositionFor(x.End(), false).Line)
+			n := len(cs)
 			switch {
 			case res == "" && f.Tag != nil:
 				cs = append(cs, change{f.Type.End(), f.Tag.End(), ""})
@@ -808,6 +820,9 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 				cs = append(cs, change{f.Type.End(), f.Type.End(), " " + res})
 			case res != "" && res != f.Tag.Value:
 				cs = append(cs, change{f.Tag.Pos(), f.Tag.End(), res})
+			}
+			if len(cs) > n {
+				spans = append(spans, block(x.Fields.List, fi))
 			}
 		}
 		return true
@@ -833,12 +848,22 @@ func modifyTags(r *rewriteReq, remove bool) (codeAction, bool) {
 	if remove {
 		title, kind = "Remove struct tags", "refactor.rewrite.removeTags"
 	}
-	// Keep the formatting of the structs only: gofmt may change other
-	// code of a file that is not formatted.
+	// Keep the formatting of the changed fields only: gofmt may change
+	// other code of a file that is not formatted. A hunk that reaches both
+	// into a span and out of every span holds a change that cannot be cut
+	// from other formatting: then the action is not offered.
 	var es []textEdit
 	for _, h := range lineHunks(r.text, after) {
-		if lo >= 0 && h.lo >= lo && h.hi <= hi {
+		in, touches := false, false
+		for _, s := range spans {
+			in = in || h.lo >= s.lo && h.hi <= s.hi
+			touches = touches || h.lo < s.hi && s.lo < h.hi
+		}
+		switch {
+		case in:
 			es = append(es, textEdit{Range: lspRange{lspPos{h.lo, 0}, lspPos{h.hi, 0}}, NewText: h.text})
+		case touches:
+			return codeAction{}, false
 		}
 	}
 	return r.action(title, kind, es), true
