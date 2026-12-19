@@ -39,9 +39,9 @@ func TestPrefetchVendoredStd(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		t.Fatal("prefetch did not end: its workers wait on each other")
 	}
-	h := r.pkgs["net/http"]
+	h, err := r.load(dir+"/a", "net/http", map[string]bool{})
 	if h == nil {
-		t.Fatal("net/http was not checked")
+		t.Fatalf("net/http does not load after prefetch: %v", err)
 	}
 	for _, p := range h.Imports() {
 		if p.Name() == "httpguts" && p.Path() != "vendor/golang.org/x/net/http/httpguts" {

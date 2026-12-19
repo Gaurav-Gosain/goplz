@@ -33,7 +33,7 @@ func TestPrefetchUnsafeImport(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("prefetch of a package that imports unsafe did not end")
 	}
-	if p := r.pkgs["example.com/s"]; p == nil || p.Scope().Lookup("S") == nil {
-		t.Errorf("example.com/s was not checked: %v", p)
+	if p, err := r.load(dir, "example.com/s", map[string]bool{}); p == nil || p.Scope().Lookup("S") == nil {
+		t.Errorf("example.com/s does not load after prefetch: %v, %v", p, err)
 	}
 }
