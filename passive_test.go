@@ -68,4 +68,11 @@ func TestPassive(t *testing.T) {
 	} else if p := sh.Signatures[0].Parameters[1].Label; sh.Signatures[0].Label[p[0]:p[1]] != "rest ...string" {
 		t.Errorf("parameter label %v", p)
 	}
+
+	// Signature help with the cursor on the callee name, as gopls gives it.
+	sh.Signatures = nil
+	_ = json.Unmarshal(c.call("textDocument/signatureHelp", at("G(x", 0, 0)), &sh)
+	if len(sh.Signatures) != 1 || sh.Signatures[0].Label != "G(n int, rest ...string) *a.T" {
+		t.Errorf("signature help on the callee name: %+v", sh)
+	}
 }
