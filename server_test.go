@@ -69,7 +69,7 @@ func startServerWith(t *testing.T, cfg Config) *client {
 		select {
 		case <-served:
 		case <-time.After(10 * time.Second):
-			t.Errorf("the session did not end 10 s after exit")
+			t.Errorf("the session did not end 10 s after exit\n%s", goroutines())
 		}
 		saves.Wait()
 	})
