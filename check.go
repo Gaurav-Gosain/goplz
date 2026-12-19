@@ -355,7 +355,10 @@ func (r *realm) reaches(path string) bool {
 	}
 	r.reach[path] = true // cycles and the walk below
 	l, ok := r.exports[path]
-	v := r.fromSource[path] || !ok || l.Export == ""
+	// A package without export data is not a yes: the base realm checks it
+	// from source once, from the files on disk, which are the files the
+	// child would read when none of its imports is unsaved.
+	v := r.fromSource[path] || !ok
 	for _, q := range l.Imports {
 		if v {
 			break
