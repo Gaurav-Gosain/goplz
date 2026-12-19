@@ -61,7 +61,9 @@ func (r *realm) prefetch(paths []string) {
 		}
 		n := srcNode{path: p, key: r.srcKey(p), done: make(chan struct{})}
 		for _, q := range l.Imports {
-			if i := index[q]; i >= 0 {
+			// unsafe and C are never in index: a plain lookup reads 0,
+			// and node 0 waited on itself.
+			if i, ok := index[q]; ok && i >= 0 {
 				n.deps = append(n.deps, i)
 			}
 		}
