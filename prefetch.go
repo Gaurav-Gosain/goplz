@@ -3,6 +3,7 @@ package goplz
 import (
 	"go/ast"
 	"go/parser"
+	"go/token"
 	"go/types"
 	"path/filepath"
 	"runtime"
@@ -13,12 +14,13 @@ import (
 // srcNode is one dependency that prefetch checks from source. Nodes are
 // in a flat table in dependency order: every dep of node i is below i.
 type srcNode struct {
-	path string
-	key  string  // source key, for the export cache
-	deps []int32 // indexes of the nodes that it imports
-	pkg  *types.Package
-	nerr int32
-	done chan struct{}
+	path  string
+	key   string  // source key, for the export cache
+	deps  []int32 // indexes of the nodes that it imports
+	pkg   *types.Package
+	files []*token.File // its parsed files, removed from the realm's file set when pkg goes
+	nerr  int32
+	done  chan struct{}
 }
 
 // prefetchWorkers bounds the parallel source checks (tests set it).
@@ -94,9 +96,33 @@ func (r *realm) prefetch(paths []string) {
 	}
 	wg.Wait()
 	sourceChecks.Add(int64(len(nodes)))
+	// Keep only the packages that export data cannot give back: the nodes
+	// the export cache did not take (they had errors) and the nodes they
+	// import. A check reads the others back from the cache, lazily: a
+	// source check builds every object of a package, and keeping them made
+	// the daemon peak 80 MB higher on tuios.
+	keep := make([]bool, len(nodes))
+	var mark func(i int32)
+	mark = func(i int32) {
+		if keep[i] {
+			return
+		}
+		keep[i] = true
+		for _, d := range nodes[i].deps {
+			mark(d)
+		}
+	}
+	for i := range nodes {
+		if nodes[i].pkg != nil && r.exports[nodes[i].path].Export == "" {
+			mark(int32(i))
+		}
+	}
 	for i := range nodes {
 		n := &nodes[i]
-		if n.pkg == nil {
+		if n.pkg == nil || !keep[i] {
+			for _, f := range n.files {
+				r.fset.RemoveFile(f) // no package that stays has positions in it
+			}
 			continue
 		}
 		if old := r.pkgs[n.path]; old != nil && old != n.pkg {
@@ -122,6 +148,7 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 		af, _ := parser.ParseFile(r.fset, filepath.Join(l.Dir, f), nil, parser.SkipObjectResolution)
 		if af != nil {
 			files = append(files, af)
+			n.files = append(n.files, r.fset.File(af.FileStart))
 		}
 	}
 	imp := importerFunc(func(path string) (*types.Package, error) {
