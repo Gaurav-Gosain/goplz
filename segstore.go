@@ -138,33 +138,40 @@ func (s *segStore) put(key string, data []byte) error {
 	return nil
 }
 
-// release unmaps the least recently used segments above maxMaps. It runs
-// only when no query holds use.
+// release runs when a query is done with the segments. When no other query
+// holds use, it unmaps the least recently used segments above maxMaps and
+// drops the pages of the others from the daemon (dropPages): a query that
+// reads every segment, as workspace/symbol does, leaves tens of MB resident
+// otherwise, and they add to the peak RSS while edits grow the heap.
 func (s *segStore) release() {
-	s.mu.Lock()
-	n := len(s.maps)
-	s.mu.Unlock()
-	if n <= maxMaps || !s.use.TryLock() {
+	if !s.use.TryLock() {
 		return
 	}
 	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	type e struct {
-		k string
-		t time.Time
-	}
-	var es []e
-	for k, m := range s.maps {
-		es = append(es, e{k, m.used})
-	}
-	sort.Slice(es, func(i, j int) bool { return es[i].t.Before(es[j].t) })
-	for _, x := range es[:len(es)-maxMaps*3/4] {
-		m := s.maps[x.k]
-		if !m.heap {
-			unmapFile(m.g.data)
+	if len(s.maps) > maxMaps {
+		type e struct {
+			k string
+			t time.Time
 		}
-		delete(s.maps, x.k)
+		var es []e
+		for k, m := range s.maps {
+			es = append(es, e{k, m.used})
+		}
+		sort.Slice(es, func(i, j int) bool { return es[i].t.Before(es[j].t) })
+		for _, x := range es[:len(es)-maxMaps*3/4] {
+			m := s.maps[x.k]
+			if !m.heap {
+				unmapFile(m.g.data)
+			}
+			delete(s.maps, x.k)
+		}
+	}
+	for _, m := range s.maps {
+		if !m.heap {
+			dropPages(m.g.data)
+		}
 	}
 }
 
