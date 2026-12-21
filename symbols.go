@@ -499,16 +499,19 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		}
 	}
 	var importPath string // the package of an unimported X in X.Sel
+	var srcs []srcMember  // its members read from source, when it is not listed
 	if sel != nil {
 		cands = members(c, sel.X, p)
 		if x, ok := sel.X.(*ast.Ident); ok && len(cands) == 0 && unresolved(c, pathNodes, x, p) {
-			importPath, cands = s.unimportedMembers(path, x.Name)
+			importPath, cands, srcs = s.unimportedMembers(c, path, x.Name)
 		}
 	} else {
 		cands = inScope(c, pathNodes, p)
 	}
 	type scored struct {
-		obj   types.Object
+		name  string
+		obj   types.Object // nil for a member read from source
+		src   srcMember
 		score int
 	}
 	var sc []scored
@@ -525,27 +528,41 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			continue
 		}
 		seen[o.Name()] = true
-		sc = append(sc, scored{o, f})
+		sc = append(sc, scored{name: o.Name(), obj: o, score: f})
+	}
+	for _, m := range srcs {
+		if seen[m.name] {
+			continue
+		}
+		if f := fuzzyScore(prefix, m.name); f > 0 {
+			seen[m.name] = true
+			sc = append(sc, scored{name: m.name, src: m, score: f})
+		}
 	}
 	sort.SliceStable(sc, func(i, j int) bool {
 		if sc[i].score != sc[j].score {
 			return sc[i].score > sc[j].score
 		}
-		return sc[i].obj.Name() < sc[j].obj.Name()
+		return sc[i].name < sc[j].name
 	})
 	items := []compItem{}
 	for i, x := range sc {
 		if i >= 100 {
 			break
 		}
-		it := compItem{Label: x.obj.Name(), Kind: itemKind(x.obj), SortText: itoa5(i)}
-		if _, ok := x.obj.(*types.PkgName); !ok {
-			it.Detail = types.TypeString(x.obj.Type(), qual)
+		it := compItem{Label: x.name, SortText: itoa5(i)}
+		if x.obj == nil {
+			it.Kind, it.Detail = x.src.kind, x.src.detail
+		} else {
+			it.Kind = itemKind(x.obj)
+			if _, ok := x.obj.(*types.PkgName); !ok {
+				it.Detail = types.TypeString(x.obj.Type(), qual)
+			}
 		}
 		it.TextEdit = &struct {
 			Range   lspRange `json:"range"`
 			NewText string   `json:"newText"`
-		}{repl, x.obj.Name()}
+		}{repl, x.name}
 		if importPath != "" {
 			if it.AdditionalTextEdits = importEdits(path, text, importPath, ""); it.AdditionalTextEdits == nil {
 				continue
@@ -574,14 +591,18 @@ func unresolved(c *checked, path []ast.Node, x *ast.Ident, p token.Pos) bool {
 	return true
 }
 
-// unimportedMembers returns the exported members of the best package named
-// name that the realm has listed already: completion runs no go list.
-func (s *server) unimportedMembers(file, name string) (string, []types.Object) {
+// unimportedMembers returns the exported members of the package that
+// X.Sel with X == name refers to when the file does not import X, chosen as
+// gopls does (memberChoices). A package the realm has listed gives typed
+// members; another one gives the members read from its source files.
+// Completion runs no go list and no type check here.
+func (s *server) unimportedMembers(c *checked, file, name string) (string, []types.Object, []srcMember) {
 	meta, err := s.metaFor(file)
 	if err != nil {
-		return "", nil
+		return "", nil, nil
 	}
-	for _, p := range s.importCandidates(file, name, false) {
+	choices, sibling := s.memberChoices(c, file, name)
+	for i, p := range choices {
 		r := s.getRealm()
 		r.mu.Lock()
 		var pkg *types.Package
@@ -589,18 +610,25 @@ func (s *server) unimportedMembers(file, name string) (string, []types.Object) {
 			pkg, _ = r.load(meta.Dir, p, map[string]bool{})
 		}
 		r.mu.Unlock()
-		if pkg == nil {
-			continue
-		}
-		var out []types.Object
-		for _, n := range pkg.Scope().Names() {
-			if o := pkg.Scope().Lookup(n); o.Exported() {
-				out = append(out, o)
+		if pkg != nil {
+			var out []types.Object
+			for _, n := range pkg.Scope().Names() {
+				if o := pkg.Scope().Lookup(n); o.Exported() {
+					out = append(out, o)
+				}
 			}
+			return p, out, nil
 		}
-		return p, out
+		if ms, ok := s.sourceMembers(c, file, p); ok {
+			return p, nil, ms
+		}
+		if i < sibling {
+			// The package imports this one elsewhere: members of another
+			// package of that name would be wrong.
+			return "", nil, nil
+		}
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // maxUnimported bounds the completions of packages the file does not import.

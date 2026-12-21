@@ -213,6 +213,8 @@ type server struct {
 	timers     map[string]*time.Timer       // package ID -> pending diagnose
 	files      map[string]map[string]bool   // package ID -> its files (for publishing)
 	parsed     map[string]*ast.File         // declaration files parsed for hover (small cache)
+	srcPkgs    map[string]*srcPkg           // directory -> members read from source (completion)
+	dirImps    map[string]*dirImports       // directory -> imports of its files (completion)
 	pfset      *token.FileSet
 	gorootDir  string
 	roots      map[string]string         // file -> workspace root
@@ -546,6 +548,7 @@ func (s *server) handle(m *message) {
 		s.dropRealm()
 		s.metas = map[string]*pkgMeta{}
 		s.cache = nil
+		s.srcPkgs, s.dirImps = nil, nil
 		s.mu.Unlock()
 	case "textDocument/definition":
 		s.mu.Lock()
