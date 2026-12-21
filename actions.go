@@ -92,8 +92,9 @@ func overlaps(d diag, text []byte, r lspRange) bool {
 }
 
 // quickFixes returns the fixes of the diagnostics in rng: missing and
-// unused imports from the type check of the open file, and the suggested
-// fixes of the analyzers.
+// unused imports, undefined names, missing methods and missing return
+// values from the type check of the open file, and the suggested fixes of
+// the analyzers.
 func (s *server) quickFixes(uri, path string, rng lspRange) ([]codeAction, error) {
 	c, err := s.checkedFor(path)
 	if err != nil {
@@ -114,19 +115,26 @@ func (s *server) quickFixes(uri, path string, rng lspRange) ([]codeAction, error
 	}
 	tf := c.fset.File(af.Pos())
 	for _, d := range c.diags[path] {
-		if !overlaps(d, text, rng) {
+		if !overlaps(d, text, rng) && !inExprAt(af, tf, text, d, rng) {
 			continue
 		}
 		switch {
 		case strings.HasPrefix(d.Msg, "undefined: "):
 			name := strings.TrimPrefix(d.Msg, "undefined: ")
 			off := offsetOf(text, d.Line, d.Col)
-			sels := selectorsOf(af, name)
-			if !token.IsIdentifier(name) || len(sels) == 0 || off >= len(text) {
+			if !token.IsIdentifier(name) || off >= len(text) {
 				continue
 			}
-			// Only a package name: X in X.Sel at the diagnostic.
+			// A name that is not X in X.Sel: declare it.
 			if !isPkgUse(af, tf.Pos(off), name) {
+				if a, ok := s.declareUndefined(c, uri, af, text, tf.Pos(off), name); ok {
+					a.Diagnostics = []lspDiag{toLSP(d)}
+					out = append(out, a)
+				}
+				continue
+			}
+			sels := selectorsOf(af, name)
+			if len(sels) == 0 {
 				continue
 			}
 			n := 0
@@ -145,6 +153,20 @@ func (s *server) quickFixes(uri, path string, rng lspRange) ([]codeAction, error
 				a.Edit.Changes = map[string][]textEdit{uri: es}
 				out = append(out, a)
 				n++
+			}
+		case strings.Contains(d.Msg, " does not implement ") && strings.Contains(d.Msg, "(missing method "):
+			if off := offsetOf(text, d.Line, d.Col); off < len(text) {
+				if a, ok := s.declareMissingMethods(c, uri, path, af, tf.Pos(off)); ok {
+					a.Diagnostics = []lspDiag{toLSP(d)}
+					out = append(out, a)
+				}
+			}
+		case strings.HasPrefix(d.Msg, "not enough return values"):
+			if off := offsetOf(text, d.Line, d.Col); off < len(text) {
+				if a, ok := fillReturns(c, uri, af, text, tf.Pos(off)); ok {
+					a.Diagnostics = []lspDiag{toLSP(d)}
+					out = append(out, a)
+				}
 			}
 		case strings.HasSuffix(d.Msg, " imported and not used") || strings.Contains(d.Msg, " imported as ") && strings.HasSuffix(d.Msg, " and not used"):
 			p, err := strconv.Unquote(strings.Fields(d.Msg)[0])
