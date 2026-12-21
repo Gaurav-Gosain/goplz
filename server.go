@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -53,7 +54,8 @@ type Shared struct {
 	mu     sync.Mutex
 	realms map[string]*realm
 	idx    *sharedIndex
-	std    map[string][]string // standard library import paths by environment
+	std    map[string][]string      // standard library import paths by environment
+	ctxs   map[string]build.Context // build context by environment
 }
 
 // NewShared returns an empty Shared.

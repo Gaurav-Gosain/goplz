@@ -2,12 +2,17 @@ package goplz
 
 import (
 	"bytes"
+	"encoding/json"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -53,9 +58,11 @@ func (s *server) formatting(path string) (any, error) {
 	return edits(text, out), nil
 }
 
-// stdPackages lists the import paths of the standard library, once per
-// environment.
+// stdPackages lists the import paths of the standard library that a file
+// outside it may import (no internal or vendor packages), once per
+// environment. The list comes from GOROOT/src: no go list runs.
 func (s *server) stdPackages() []string {
+	ctx := s.buildContext()
 	sh := s.cfg.Shared
 	k := envKey(s.cfg.Env)
 	sh.mu.Lock()
@@ -66,17 +73,104 @@ func (s *server) stdPackages() []string {
 	if l, ok := sh.std[k]; ok {
 		return l
 	}
-	out, err := goCmd(s.cfg.Env, "", "list", "std")
 	var l []string
-	if err == nil {
-		for _, p := range strings.Fields(string(out)) {
-			if !strings.Contains(p, "internal") && !strings.HasPrefix(p, "vendor/") {
-				l = append(l, p)
-			}
+	for _, p := range stdList(ctx) {
+		if !strings.Contains(p, "internal") && !strings.HasPrefix(p, "vendor/") {
+			l = append(l, p)
 		}
 	}
 	sh.std[k] = l
 	return l
+}
+
+// buildContext returns the build context of the session's environment, once
+// per environment (buildContextOf).
+func (s *server) buildContext() build.Context {
+	sh := s.cfg.Shared
+	k := envKey(s.cfg.Env)
+	sh.mu.Lock()
+	c, ok := sh.ctxs[k]
+	sh.mu.Unlock()
+	if ok {
+		return c
+	}
+	c = buildContextOf(s.cfg.Env)
+	sh.mu.Lock()
+	if sh.ctxs == nil {
+		sh.ctxs = map[string]build.Context{}
+	}
+	sh.ctxs[k] = c
+	sh.mu.Unlock()
+	return c
+}
+
+// buildContextOf returns the build context of the go command in env, from
+// one go env: its GOROOT, GOOS, GOARCH and cgo setting, and the release tags
+// of its Go version (not of the Go that built goplz).
+func buildContextOf(env []string) build.Context {
+	ctx := build.Default
+	out, err := goCmd(env, "", "env", "-json", "GOROOT", "GOOS", "GOARCH", "CGO_ENABLED", "GOVERSION")
+	var v struct{ GOROOT, GOOS, GOARCH, CGO_ENABLED, GOVERSION string }
+	if err != nil || json.Unmarshal(out, &v) != nil {
+		return ctx
+	}
+	ctx.GOROOT, ctx.GOOS, ctx.GOARCH = v.GOROOT, v.GOOS, v.GOARCH
+	ctx.CgoEnabled = v.CGO_ENABLED == "1"
+	// GOVERSION is "go1.N" or "go1.N.P" (with a suffix for devel builds).
+	if rest, ok := strings.CutPrefix(v.GOVERSION, "go1."); ok {
+		n := 0
+		for _, r := range rest {
+			if r < '0' || r > '9' {
+				break
+			}
+			n = n*10 + int(r-'0')
+		}
+		if n > 0 {
+			ctx.ReleaseTags = nil
+			for i := 1; i <= n; i++ {
+				ctx.ReleaseTags = append(ctx.ReleaseTags, "go1."+strconv.Itoa(i))
+			}
+		}
+	}
+	return ctx
+}
+
+// stdList returns the packages of go list std for ctx: the directories
+// below GOROOT/src, without cmd, testdata, builtin and names that start with
+// "." or "_", that hold a Go file that ctx builds (a test file counts, as in
+// go list std). Internal and vendor packages are in the list, as go list
+// std prints them.
+func stdList(ctx build.Context) []string {
+	src := filepath.Join(ctx.GOROOT, "src")
+	var out []string
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || p == src {
+			return nil
+		}
+		rel := filepath.ToSlash(p[len(src)+1:])
+		if n := d.Name(); rel == "cmd" || n == "testdata" || strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") {
+			return filepath.SkipDir
+		}
+		if rel == "builtin" {
+			return nil // documentation only; go list std leaves it out
+		}
+		ents, err := os.ReadDir(p)
+		if err != nil {
+			return nil
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasPrefix(n, "_") || strings.HasPrefix(n, ".") {
+				continue
+			}
+			if ok, err := ctx.MatchFile(p, n); err == nil && ok {
+				out = append(out, rel)
+				break
+			}
+		}
+		return nil
+	})
+	return out
 }
 
 // importCandidates returns the import paths whose package is named name,

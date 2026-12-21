@@ -3,7 +3,6 @@ package goplz
 import (
 	"bytes"
 	"go/ast"
-	"go/build"
 	"go/parser"
 	"go/printer"
 	"go/token"
@@ -245,15 +244,7 @@ func moduleDir(meta *pkgMeta, p string) (string, bool) {
 // buildFiles returns the Go files of a directory that the build of the
 // session's GOOS and GOARCH uses, without tests.
 func (s *server) buildFiles(dir string) []string {
-	ctx := build.Default
-	ctx.GOROOT = s.goroot()
-	if v := goEnvOf(s.cfg.Env, "GOOS"); v != "" {
-		ctx.GOOS = v
-	}
-	if v := goEnvOf(s.cfg.Env, "GOARCH"); v != "" {
-		ctx.GOARCH = v
-	}
-	ctx.CgoEnabled = goEnvOf(s.cfg.Env, "CGO_ENABLED") != "0"
+	ctx := s.buildContext()
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
