@@ -88,6 +88,10 @@ func (s *server) stdPackages() []string {
 func (s *server) buildContext() build.Context {
 	sh := s.cfg.Shared
 	k := envKey(s.cfg.Env)
+	// One go env at a time: a request during the one that initialize
+	// started waits for it instead of running its own.
+	sh.ctxMu.Lock()
+	defer sh.ctxMu.Unlock()
 	sh.mu.Lock()
 	c, ok := sh.ctxs[k]
 	sh.mu.Unlock()

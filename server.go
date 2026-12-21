@@ -56,6 +56,7 @@ type Shared struct {
 	idx    *sharedIndex
 	std    map[string][]string      // standard library import paths by environment
 	ctxs   map[string]build.Context // build context by environment
+	ctxMu  sync.Mutex               // held while a build context is made
 }
 
 // NewShared returns an empty Shared.
@@ -466,6 +467,9 @@ func (s *server) handle(m *message) {
 			},
 			"serverInfo": map[string]any{"name": "goplz"},
 		}, nil)
+		// The go env and the walk of GOROOT/src for completion, before the
+		// first completion asks; it waits for them only if they are not done.
+		go s.stdPackages()
 	case "initialized", "$/cancelRequest", "workspace/didChangeConfiguration", "$/setTrace":
 	case "shutdown":
 		s.reply(m, nil, nil)
