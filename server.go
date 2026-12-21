@@ -454,6 +454,7 @@ func (s *server) handle(m *message) {
 				"codeActionProvider":              map[string]any{"codeActionKinds": codeActionKinds},
 				"inlayHintProvider":               true,
 				"callHierarchyProvider":           true,
+				"typeHierarchyProvider":           true,
 				"foldingRangeProvider":            true,
 				"selectionRangeProvider":          true,
 				"documentLinkProvider":            map[string]any{},
@@ -673,6 +674,20 @@ func (s *server) handle(m *message) {
 	case "textDocument/prepareCallHierarchy":
 		s.mu.Lock()
 		res, err := s.prepareCallHierarchy(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "textDocument/prepareTypeHierarchy":
+		s.mu.Lock()
+		res, err := s.prepareTypeHierarchy(path, p.Position)
+		s.mu.Unlock()
+		s.reply(m, res, err)
+	case "typeHierarchy/supertypes", "typeHierarchy/subtypes":
+		var tp struct {
+			Item typeItem `json:"item"`
+		}
+		_ = json.Unmarshal(m.Params, &tp)
+		s.mu.Lock()
+		res, err := s.typeRelations(tp.Item, m.Method == "typeHierarchy/supertypes")
 		s.mu.Unlock()
 		s.reply(m, res, err)
 	case "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls":

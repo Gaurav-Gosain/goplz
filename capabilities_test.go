@@ -32,6 +32,8 @@ func capabilityFor(method string) string {
 		return "renameProvider" // with prepareProvider, checked in TestPrepareRename
 	case method == "textDocument/prepareCallHierarchy", strings.HasPrefix(method, "callHierarchy/"):
 		return "callHierarchyProvider"
+	case method == "textDocument/prepareTypeHierarchy", strings.HasPrefix(method, "typeHierarchy/"):
+		return "typeHierarchyProvider"
 	case strings.HasPrefix(method, "textDocument/semanticTokens/"):
 		return "semanticTokensProvider"
 	case method == "workspace/executeCommand":
