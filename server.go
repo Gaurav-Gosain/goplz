@@ -798,7 +798,21 @@ func (s *server) getRealm() *realm {
 	if r := s.realm; r != nil && r.base == base && r.key == key && !r.isStale() {
 		return r
 	}
-	s.realm = base.child(fromSource, s.source, key)
+	// The child loads packages under its own lock, also when the session
+	// lock is free (importer checks run beside new edits): it reads the
+	// documents as they were here, not the live map. A change to a
+	// declaration changes the key and makes a new child.
+	snap := make(map[string][]byte, len(s.docs))
+	for p, d := range s.docs {
+		snap[p] = d.text
+	}
+	s.realm = base.child(fromSource, func(p string) ([]byte, bool) {
+		if t, ok := snap[p]; ok {
+			return t, true
+		}
+		b, err := os.ReadFile(p)
+		return b, err == nil
+	}, key)
 	return s.realm
 }
 
