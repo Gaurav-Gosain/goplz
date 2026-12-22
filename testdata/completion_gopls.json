@@ -1,0 +1,1491 @@
+{
+ "gopls": "gopls v0.24.0, probe lsp-cp9 (2026-12-22), snippetSupport on, default settings",
+ "cases": [
+  {
+   "name": "snip_std",
+   "file": "snip_std.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fsnipstd() {\n\tfmt.Sprin\n}\n",
+   "needle": "fmt.Sprin",
+   "offset": 9,
+   "items": [
+    {
+     "label": "Sprint",
+     "kind": 3,
+     "detail": "func(a ...any) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 15,
+        "character": 12
+       },
+       "end": {
+        "line": 15,
+        "character": 18
+       }
+      },
+      "newText": "Sprint(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "Sprintf",
+     "kind": 3,
+     "detail": "func(format string, a ...any) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 15,
+        "character": 12
+       },
+       "end": {
+        "line": 15,
+        "character": 18
+       }
+      },
+      "newText": "Sprintf(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "Sprintln",
+     "kind": 3,
+     "detail": "func(a ...any) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 15,
+        "character": 12
+       },
+       "end": {
+        "line": 15,
+        "character": 18
+       }
+      },
+      "newText": "Sprintln(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "snip_local",
+   "file": "snip_local.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fsniplocal() {\n\thel\n}\n",
+   "needle": "\thel\n",
+   "offset": 4,
+   "items": [
+    {
+     "label": "helper",
+     "kind": 3,
+     "detail": "func(a int, b string) (string, error)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 4
+       }
+      },
+      "newText": "helper(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "snip_method",
+   "file": "snip_method.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fsnipmethod() {\n\tp := &person{}\n\tp.Gre\n}\n",
+   "needle": "p.Gre",
+   "offset": 5,
+   "items": [
+    {
+     "label": "Greet",
+     "kind": 2,
+     "detail": "func(who string, n int) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 6
+       }
+      },
+      "newText": "Greet(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "snip_type",
+   "file": "snip_type.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fsniptype() {\n\tvar q pers\n}\n",
+   "needle": "\tvar q pers\n",
+   "offset": 10,
+   "items": [
+    {
+     "label": "person",
+     "kind": 22,
+     "detail": "struct{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 7
+       },
+       "end": {
+        "line": 19,
+        "character": 11
+       }
+      },
+      "newText": "person"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "post_slice",
+   "file": "post_slice.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fpostslice() {\n\txs := []int{1}\n\txs.\n}\n",
+   "needle": "xs.\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "append!",
+     "kind": 15,
+     "detail": "append and re-assign slice",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "xs = append(xs, $0)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "copy!",
+     "kind": 15,
+     "detail": "duplicate slice",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "xsCopy := make([]int, len(xs))\ncopy(xsCopy, xs)\n"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "for!",
+     "kind": 15,
+     "detail": "range over slice by index",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "for ${1:} := range xs {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "forr!",
+     "kind": 15,
+     "detail": "range over slice by index and value",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "for ${1:}, ${2:} := range xs {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "ifnotnil!",
+     "kind": 15,
+     "detail": "if expr != nil",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "if xs != nil {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "last!",
+     "kind": 15,
+     "detail": "s[len(s)-1]",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "xs[len(xs)-1]"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "len!",
+     "kind": 15,
+     "detail": "len(s)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "len(xs)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "print!",
+     "kind": 15,
+     "detail": "print to stdout",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "fmt.Printf(\"xs: %v\\n\", xs)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "range!",
+     "kind": 15,
+     "detail": "range over slice",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "for ${1:}, ${2:} := range xs {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "reverse!",
+     "kind": 15,
+     "detail": "reverse slice",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "slices.Reverse(xs)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      },
+      {
+       "range": {
+        "start": {
+         "line": 4,
+         "character": 5
+        },
+        "end": {
+         "line": 4,
+         "character": 5
+        }
+       },
+       "newText": "\"\n\t\"slices"
+      }
+     ]
+    },
+    {
+     "label": "sort!",
+     "kind": 15,
+     "detail": "sort.Slice()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "sort.Slice(xs, func(i, j int) bool {\n\t$0\n})"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      },
+      {
+       "range": {
+        "start": {
+         "line": 4,
+         "character": 4
+        },
+        "end": {
+         "line": 4,
+         "character": 4
+        }
+       },
+       "newText": "t\"\n\t\"sor"
+      }
+     ]
+    },
+    {
+     "label": "var!",
+     "kind": 15,
+     "detail": "assign to variable",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "${1:} := xs"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "post_slice_for",
+   "file": "post_slice_for.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fpostslicefor() {\n\txs := []int{1}\n\txs.for\n}\n",
+   "needle": "xs.for",
+   "offset": 6,
+   "items": [
+    {
+     "label": "for!",
+     "kind": 15,
+     "detail": "range over slice by index",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 7
+       }
+      },
+      "newText": "for ${1:} := range xs {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "forr!",
+     "kind": 15,
+     "detail": "range over slice by index and value",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 7
+       }
+      },
+      "newText": "for ${1:}, ${2:} := range xs {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "post_map",
+   "file": "post_map.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fpostmap() {\n\tm := map[string]int{}\n\tm.\n}\n",
+   "needle": "m.\n",
+   "offset": 2,
+   "items": [
+    {
+     "label": "clear!",
+     "kind": 15,
+     "detail": "clear map contents",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "for k := range m {\n\tdelete(m, k)\n}\n"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "for!",
+     "kind": 15,
+     "detail": "range over map by key",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "for ${1:} := range m {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "forr!",
+     "kind": 15,
+     "detail": "range over map by key and value",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "for ${1:}, ${2:} := range m {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "ifnotnil!",
+     "kind": 15,
+     "detail": "if expr != nil",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "if m != nil {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "keys!",
+     "kind": 15,
+     "detail": "create slice of keys",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "keys := make([]string, 0, len(m))\nfor k := range m {\n\tkeys = append(keys, k)\n}\n"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "len!",
+     "kind": 15,
+     "detail": "len(s)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "len(m)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "print!",
+     "kind": 15,
+     "detail": "print to stdout",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "fmt.Printf(\"m: %v\\n\", m)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "range!",
+     "kind": 15,
+     "detail": "range over map",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "for ${1:}, ${2:} := range m {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "var!",
+     "kind": 15,
+     "detail": "assign to variable",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 3
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "${1:} := m"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 3
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "post_err",
+   "file": "post_err.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fposterr() {\n\t_, err := helper(1, \"\")\n\terr.\n}\n",
+   "needle": "err.\n",
+   "offset": 4,
+   "items": [
+    {
+     "label": "Error",
+     "kind": 2,
+     "detail": "func() string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "Error()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "iferr!",
+     "kind": 15,
+     "detail": "check error and return",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "if err != nil {\n\treturn \n}\n"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "ifnotnil!",
+     "kind": 15,
+     "detail": "if expr != nil",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "if err != nil {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "print!",
+     "kind": 15,
+     "detail": "print to stdout",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "fmt.Printf(\"err: %v\\n\", err)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "var!",
+     "kind": 15,
+     "detail": "assign to variable",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "${1:} := err"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "variferr!",
+     "kind": 15,
+     "detail": "assign variables and check error",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "${1:} := err\nif ${1:} != nil {\n\treturn \n}\n"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "post_ptr",
+   "file": "post_ptr.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fpostptr() {\n\tpp := &person{}\n\tpp.\n}\n",
+   "needle": "pp.\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "Name",
+     "kind": 5,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "Name"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "Greet",
+     "kind": 2,
+     "detail": "func(who string, n int) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "Greet(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "ifnotnil!",
+     "kind": 15,
+     "detail": "if expr != nil",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "if pp != nil {\n\t$0\n}"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "print!",
+     "kind": 15,
+     "detail": "print to stdout",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "fmt.Printf(\"pp: %v\\n\", pp)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "var!",
+     "kind": 15,
+     "detail": "assign to variable",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 20,
+        "character": 4
+       }
+      },
+      "newText": "${1:} := pp"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 4
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "post_str",
+   "file": "post_str.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fpoststr() {\n\tstr := \"a,b\"\n\tstr.\n}\n",
+   "needle": "str.\n",
+   "offset": 4,
+   "items": [
+    {
+     "label": "print!",
+     "kind": 15,
+     "detail": "print to stdout",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "fmt.Printf(\"str: %v\\n\", str)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "split!",
+     "kind": 15,
+     "detail": "split string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "strings.Split(str, \"$0\")"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "tobytes!",
+     "kind": 15,
+     "detail": "string to []byte",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "[]byte(str)"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    },
+    {
+     "label": "var!",
+     "kind": 15,
+     "detail": "assign to variable",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 5
+       },
+       "end": {
+        "line": 20,
+        "character": 5
+       }
+      },
+      "newText": "${1:} := str"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 20,
+         "character": 1
+        },
+        "end": {
+         "line": 20,
+         "character": 5
+        }
+       },
+       "newText": ""
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
