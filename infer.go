@@ -49,16 +49,29 @@ type inference struct {
 	variadicAssignees bool
 	modifiers         []typeMod
 	objKind           objKind
-	penalized         [][]types.Object
+	penalized         []penalized
+}
+
+// penalized is a candidate that the place makes less likely: a case already
+// in the switch, or the slice that append appends to.
+type penalized struct {
+	chain   []types.Object
+	penalty float64
 }
 
 // inferExpected is gopls's expectedCandidate, without type parameters and
 // built-in calls. nodes[0] is the identifier at p.
-func inferExpected(c *checked, nodes []ast.Node, p token.Pos) (inf inference) {
-	inf.objType = compositeLitType(c, nodes, p)
+func inferExpected(c *checked, nodes []ast.Node, p token.Pos) inference {
+	return inferAt(c, nodes, p, 0)
+}
+
+// inferAt is inferExpected for the place of nodes[start]: a call to a
+// built-in or generic function asks for the inference of its parent.
+func inferAt(c *checked, nodes []ast.Node, p token.Pos, start int) (inf inference) {
+	inf.objType = compositeLitType(c, nodes[start:], p)
 Nodes:
-	for i, node := range nodes {
-		switch node := node.(type) {
+	for i := start; i < len(nodes); i++ {
+		switch node := nodes[i].(type) {
 		case *ast.BinaryExpr:
 			e := node.X
 			if p < node.OpPos {
@@ -113,10 +126,10 @@ Nodes:
 				}
 				if id, ok := node.Fun.(*ast.Ident); ok {
 					if o := c.info.ObjectOf(id); o != nil && o.Parent() == types.Universe {
-						return inference{} // gopls infers built-in arguments; goplz does not yet
+						return builtinArgType(c, o.Name(), node, inferAt(c, nodes, p, i+1), p)
 					}
 				}
-				if sig, ok := typeOf(c, node.Fun).(*types.Signature); ok && sig.TypeParams().Len() == 0 {
+				if sig := callSig(c, node, nodes, i, p); sig != nil {
 					if !sig.Variadic() && exprAtPos(p, node.Args) >= sig.Params().Len() {
 						return inf
 					}
@@ -141,7 +154,7 @@ Nodes:
 								continue
 							}
 							if objs := objChain(c.info, ce); len(objs) > 0 {
-								inf.penalized = append(inf.penalized, objs)
+								inf.penalized = append(inf.penalized, penalized{objs, 0.1})
 							}
 						}
 					}
@@ -230,7 +243,206 @@ func callParamType(inf inference, node *ast.CallExpr, sig *types.Signature, p to
 		inf.objType = deslice(inf.objType)
 		inf.variadic = j == n-1 && len(node.Args) <= n
 	}
+	if tp, ok := inf.objType.(*types.TypeParam); ok {
+		inf.objType = tp.Constraint()
+	}
 	return inf
+}
+
+// builtinArgType is gopls's builtinArgType: the expected type of an
+// argument of a built-in call, from its parent's inference.
+func builtinArgType(c *checked, name string, call *ast.CallExpr, parent inference, p token.Pos) inference {
+	j := exprAtPos(p, call.Args)
+	inf := inference{modifiers: parent.modifiers}
+	switch name {
+	case "append":
+		if j <= 0 {
+			inf.objType = parent.objType
+			if parent.variadic && inf.objType != nil {
+				inf.objType = types.NewSlice(inf.objType)
+			}
+			break
+		}
+		if len(call.Args) > 0 {
+			inf.objType = typeOf(c, call.Args[0])
+		}
+		if inf.objType == nil {
+			inf.objType = parent.objType
+		}
+		if inf.objType == nil {
+			break
+		}
+		if !call.Ellipsis.IsValid() {
+			inf.objType = deslice(inf.objType)
+			inf.variadic = j == 1 && len(call.Args) <= 2
+		}
+		if chain := objChain(c.info, call.Args[0]); len(chain) > 0 {
+			inf.penalized = append(inf.penalized, penalized{chain, 0.9})
+		}
+	case "delete":
+		if j > 0 && len(call.Args) > 0 {
+			if mt, ok := typeOf(c, call.Args[0]).(*types.Map); ok {
+				inf.objType = mt.Key()
+			} else if t := typeOf(c, call.Args[0]); t != nil {
+				if mt, ok := t.Underlying().(*types.Map); ok {
+					inf.objType = mt.Key()
+				}
+			}
+		}
+	case "copy":
+		var t1, t2 types.Type
+		if len(call.Args) > 0 {
+			t1 = typeOf(c, call.Args[0])
+			if len(call.Args) > 1 {
+				t2 = typeOf(c, call.Args[1])
+			}
+		}
+		if j == 1 && t1 != nil {
+			inf.objType = t1
+		} else if j == 0 && t2 != nil {
+			inf.objType = t2
+		}
+	case "new":
+		if parent.objType != nil {
+			if pt, ok := parent.objType.Underlying().(*types.Pointer); ok {
+				inf.objType = pt.Elem()
+			}
+		}
+	case "make":
+		if j == 0 {
+			inf.objType = parent.objType
+		} else {
+			inf.objType = types.Typ[types.UntypedInt]
+		}
+	}
+	return inf
+}
+
+// callSig is the signature of the function that call calls. For a generic
+// function whose results use its type parameters, the type arguments come
+// from the call's explicit ones and from the type the parent place expects
+// of the result, as gopls's reverse inference finds them; the parameters of
+// type parameters left open stand for their constraints.
+func callSig(c *checked, call *ast.CallExpr, nodes []ast.Node, i int, p token.Pos) *types.Signature {
+	fun := call.Fun
+	var targs []ast.Expr
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun, targs = f.X, []ast.Expr{f.Index}
+	case *ast.IndexListExpr:
+		fun, targs = f.X, f.Indices
+	}
+	sig, ok := typeOf(c, fun).(*types.Signature)
+	if !ok {
+		if s, ok := typeOf(c, call.Fun).(*types.Signature); ok {
+			return s
+		}
+		return nil
+	}
+	tps := sig.TypeParams()
+	if tps.Len() == 0 {
+		return sig
+	}
+	binds := map[*types.TypeParam]types.Type{}
+	for k, e := range targs {
+		if k < tps.Len() {
+			if t := typeOf(c, e); t != nil {
+				binds[tps.At(k)] = t
+			}
+		}
+	}
+	if sig.Results().Len() == 1 && hasTypeParam(sig.Results().At(0).Type()) {
+		if exp := inferAt(c, nodes, p, i+1).objType; exp != nil {
+			unify(sig.Results().At(0).Type(), exp, binds)
+		}
+	}
+	all := make([]types.Type, tps.Len())
+	full := true
+	for k := range tps.Len() {
+		if all[k] = binds[tps.At(k)]; all[k] == nil {
+			full = false
+		}
+	}
+	if full {
+		if inst, err := types.Instantiate(nil, sig, all, false); err == nil {
+			if s, ok := inst.(*types.Signature); ok {
+				return s
+			}
+		}
+	}
+	// Open type parameters: substitute the bound ones where a parameter is
+	// a type parameter itself; callParamType takes the constraint of the rest.
+	var ps []*types.Var
+	for v := range sig.Params().Variables() {
+		t := v.Type()
+		if tp, ok := t.(*types.TypeParam); ok && binds[tp] != nil {
+			t = binds[tp]
+		}
+		ps = append(ps, types.NewVar(v.Pos(), v.Pkg(), v.Name(), t))
+	}
+	return types.NewSignatureType(nil, nil, nil, types.NewTuple(ps...), sig.Results(), sig.Variadic())
+}
+
+func hasTypeParam(t types.Type) bool {
+	switch t := t.(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Pointer:
+		return hasTypeParam(t.Elem())
+	case *types.Slice:
+		return hasTypeParam(t.Elem())
+	case *types.Array:
+		return hasTypeParam(t.Elem())
+	case *types.Chan:
+		return hasTypeParam(t.Elem())
+	case *types.Map:
+		return hasTypeParam(t.Key()) || hasTypeParam(t.Elem())
+	case *types.Named:
+		for a := range t.TypeArgs().Types() {
+			if hasTypeParam(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unify binds the type parameters of the generic type g to the parts of
+// the concrete type t at the same place.
+func unify(g, t types.Type, binds map[*types.TypeParam]types.Type) {
+	switch g := g.(type) {
+	case *types.TypeParam:
+		if binds[g] == nil {
+			binds[g] = t
+		}
+	case *types.Pointer:
+		if u, ok := t.Underlying().(*types.Pointer); ok {
+			unify(g.Elem(), u.Elem(), binds)
+		}
+	case *types.Slice:
+		if u, ok := t.Underlying().(*types.Slice); ok {
+			unify(g.Elem(), u.Elem(), binds)
+		}
+	case *types.Array:
+		if u, ok := t.Underlying().(*types.Array); ok {
+			unify(g.Elem(), u.Elem(), binds)
+		}
+	case *types.Chan:
+		if u, ok := t.Underlying().(*types.Chan); ok {
+			unify(g.Elem(), u.Elem(), binds)
+		}
+	case *types.Map:
+		if u, ok := t.Underlying().(*types.Map); ok {
+			unify(g.Key(), u.Key(), binds)
+			unify(g.Elem(), u.Elem(), binds)
+		}
+	case *types.Named:
+		if n, ok := t.(*types.Named); ok && n.Origin() == g.Origin() && n.TypeArgs().Len() == g.TypeArgs().Len() {
+			for k := range g.TypeArgs().Len() {
+				unify(g.TypeArgs().At(k), n.TypeArgs().At(k), binds)
+			}
+		}
+	}
 }
 
 // compositeLitType is the type a composite literal around p expects at p:
@@ -373,8 +585,9 @@ func (inf *inference) matches(cand *lexCand, wantType bool) (ok, invoked bool) {
 	if isTypeNameObj(obj) || wantType || obj.Type() == nil {
 		return false, false
 	}
-	if ok, inv := inf.candTypeMatches(cand); ok {
-		return true, inv
+	if inf.candTypeMatches(cand) {
+		_, isFunc := obj.(*types.Func)
+		return true, cand.hasMod(modInvoke) || (isFunc && inf.objKind == kindFunc)
 	}
 	if sig, ok := obj.Type().Underlying().(*types.Signature); ok {
 		if inf.assigneesMatch(cand, sig) {
@@ -385,7 +598,7 @@ func (inf *inference) matches(cand *lexCand, wantType bool) (ok, invoked bool) {
 	return false, isFunc
 }
 
-func (inf *inference) candTypeMatches(cand *lexCand) (bool, bool) {
+func (inf *inference) candTypeMatches(cand *lexCand) bool {
 	var exp []types.Type
 	if inf.objType != nil {
 		exp = append(exp, inf.objType)
@@ -407,6 +620,7 @@ func (inf *inference) candTypeMatches(cand *lexCand) (bool, bool) {
 			}
 			if !typeMatches(e, t) {
 				if considerConversion(t, e, cand.path) {
+					cand.converted = true
 					cand.score *= 0.5
 					return true
 				}
@@ -433,13 +647,10 @@ func (inf *inference) candTypeMatches(cand *lexCand) (bool, bool) {
 	}
 	// gopls's anyCandType: the type of cand and the types derived from it,
 	// as a call, an index, a dereference or an address, three steps deep.
-	var first typeMod = -1
 	var search func(t types.Type, addressable bool, mods []typeMod) bool
 	search = func(t types.Type, addressable bool, mods []typeMod) bool {
 		if match(t, addressable) {
-			if len(mods) > 0 {
-				first = mods[0]
-			}
+			cand.mods = append(append([]typeMod(nil), mods...), cand.mods...)
 			return true
 		}
 		if len(mods) == 3 {
@@ -449,11 +660,16 @@ func (inf *inference) candTypeMatches(cand *lexCand) (bool, bool) {
 			return search(t, addressable, append(mods, m))
 		})
 	}
-	if !search(cand.obj.Type(), cand.addressable, make([]typeMod, 0, 3)) {
-		return false, false
+	return search(cand.obj.Type(), cand.addressable, make([]typeMod, 0, 3))
+}
+
+func (c *lexCand) hasMod(m typeMod) bool {
+	for _, x := range c.mods {
+		if x == m {
+			return true
+		}
 	}
-	_, isFunc := cand.obj.(*types.Func)
-	return true, first == modInvoke || (isFunc && inf.objKind == kindFunc)
+	return false
 }
 
 func derivable(t types.Type, addressable bool, f func(types.Type, bool, typeMod) bool) bool {
@@ -549,9 +765,11 @@ func (inf *inference) assigneesMatch(cand *lexCand, sig *types.Signature) bool {
 	return all
 }
 
-// penalty is 0.1 for a candidate already used by another case of the switch.
+// penalty lowers a candidate that the place makes less likely: 0.1 for a
+// case already in the switch, 0.9 for the slice that append appends to.
 func (inf *inference) penalty(cand *lexCand) float64 {
-	for _, chain := range inf.penalized {
+	for _, pz := range inf.penalized {
+		chain := pz.chain
 		if len(chain) != len(cand.path)+1 || chain[len(chain)-1] != cand.obj {
 			continue
 		}
@@ -563,7 +781,7 @@ func (inf *inference) penalty(cand *lexCand) float64 {
 			}
 		}
 		if same {
-			return 0.1
+			return pz.penalty
 		}
 	}
 	return 0

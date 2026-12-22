@@ -41,7 +41,9 @@ type lexCand struct {
 	path        []types.Object
 	invoke      uint64 // bit i: path[i] is called, as f in f().x
 	addressable bool
-	imp         string // the import path of a package the file does not import
+	imp         string    // the import path of a package the file does not import
+	mods        []typeMod // how cand gives the expected type: a call, an address
+	converted   bool      // cand gives the expected type by a conversion
 }
 
 type lexItem struct {
@@ -59,6 +61,9 @@ type lexer struct {
 	m        *gMatcher
 	wantType bool
 	inf      inference
+	snip     bool
+	qual     types.Qualifier
+	raw      func(label string, kind int, detail, newText string) compItem
 	start    time.Time
 	queue    []lexCand
 	seen     map[types.Object]bool
@@ -75,6 +80,7 @@ type lexer struct {
 // lexicalItems completes the identifier before the cursor outside a
 // selector. more reports items cut at 100.
 func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path string, text []byte, prefix string, repl lspRange, p token.Pos, end int, snip bool, qual types.Qualifier) (items []compItem, more bool) {
+	goroot := s.buildContext().GOROOT
 	l := &lexer{pkg: c.pkg, m: newGMatcher(prefix), start: time.Now(), seen: map[types.Object]bool{}, msets: map[msKey]*types.MethodSet{}, kwSeen: map[string]bool{}}
 	edit := func(it *compItem, newText string) {
 		if snip {
@@ -90,6 +96,8 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 		switch o := obj.(type) {
 		case *types.PkgName:
 			it.Detail = strconv.Quote(o.Imported().Path())
+		case *types.Builtin:
+			it.Detail = builtinDetail(goroot, o.Name())
 		default:
 			if obj.Parent() != types.Universe {
 				it.Detail = itemDetail(obj, qual)
@@ -118,6 +126,12 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 		}
 		return it, true
 	}
+	l.snip, l.qual = snip, qual
+	l.raw = func(label string, kind int, detail, newText string) compItem {
+		it := compItem{Label: label, Kind: kind, Detail: detail}
+		edit(&it, newText)
+		return it
+	}
 	l.kw = func(kw string) compItem {
 		it := compItem{Label: kw, Kind: ckKeyword}
 		edit(&it, kw)
@@ -134,6 +148,7 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 	}
 	l.wantType = wantTypeName(nodes)
 	l.inf = inferExpected(c, nodes, p)
+	l.injectType(l.inf.objType)
 
 	// The names in scope, innermost first, as gopls's lexical does.
 	var scopes []*types.Scope
@@ -298,6 +313,11 @@ func (l *lexer) add(cand lexCand) {
 		cand.score *= highScore
 		if p := l.inf.penalty(&cand); p > 0 {
 			cand.score *= 1 - p
+		}
+	} else if tn, isTN := obj.(*types.TypeName); isTN {
+		// A literal of a type in scope may fit: "&pt{}" for *pt.
+		if n, isN := types.Unalias(tn.Type()).(*types.Named); isN && n.TypeParams().Len() == 0 {
+			l.literal(tn.Type())
 		}
 	}
 	if f, isFunc := obj.(*types.Func); invoked && isFunc && f.Type().(*types.Signature).Recv() != nil {
