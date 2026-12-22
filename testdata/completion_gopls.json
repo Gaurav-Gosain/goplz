@@ -1,5 +1,5 @@
 {
- "gopls": "gopls v0.24.0, probe lsp-cp9 (2026-12-22), snippetSupport on, default settings",
+ "gopls": "gopls v0.24.0, probes lsp-cp9 and lsp-cp10 (2026-12-22), snippetSupport on, default settings",
  "cases": [
   {
    "name": "snip_std",
@@ -2128,6 +2128,550 @@
      "additionalTextEdits": []
     }
    ]
+  },
+  {
+   "name": "exp_var",
+   "file": "exp_var.go",
+   "text": "package c\n\nfunc fexpvar() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar x int = num\n\t_ = x\n}\n",
+   "needle": "= num\n",
+   "offset": 5,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_assign",
+   "file": "exp_assign.go",
+   "text": "package c\n\nfunc fexpassign() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar y int\n\ty = num\n\t_ = y\n}\n",
+   "needle": "y = num",
+   "offset": 7,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 5
+       },
+       "end": {
+        "line": 6,
+        "character": 8
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 5
+       },
+       "end": {
+        "line": 6,
+        "character": 8
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 5
+       },
+       "end": {
+        "line": 6,
+        "character": 8
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_arg",
+   "file": "exp_arg.go",
+   "text": "package c\n\nfunc fexparg() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\ttakesInt(num)\n}\n",
+   "needle": "takesInt(num",
+   "offset": 12,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 10
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 10
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 10
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_ret",
+   "file": "exp_ret.go",
+   "text": "package c\n\nfunc fexpret() int {\n\tnumA, numB := \"\", 0\n\t_, _ = numA, numB\n\treturn num\n}\n",
+   "needle": "return num",
+   "offset": 10,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 8
+       },
+       "end": {
+        "line": 5,
+        "character": 11
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 8
+       },
+       "end": {
+        "line": 5,
+        "character": 11
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_bool",
+   "file": "exp_bool.go",
+   "text": "package c\n\nfunc fexpbool() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tif num {\n\t}\n}\n",
+   "needle": "if num",
+   "offset": 6,
+   "items": [
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 4
+       },
+       "end": {
+        "line": 5,
+        "character": 7
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 4
+       },
+       "end": {
+        "line": 5,
+        "character": 7
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 4
+       },
+       "end": {
+        "line": 5,
+        "character": 7
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_call",
+   "file": "exp_call.go",
+   "text": "package c\n\nfunc fexpcall() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar z int = get\n\t_ = z\n}\n",
+   "needle": "= get",
+   "offset": 5,
+   "items": [
+    {
+     "label": "getB",
+     "kind": 3,
+     "detail": "func() int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "getB()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "getA",
+     "kind": 3,
+     "detail": "func() string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "getA()"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_field",
+   "file": "exp_field.go",
+   "text": "package c\n\nfunc fexpfield() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\t_ = pt{X: num}\n}\n",
+   "needle": "X: num",
+   "offset": 6,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_cmp",
+   "file": "exp_cmp.go",
+   "text": "package c\n\nfunc fexpcmp() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tif numB > nu {\n\t}\n}\n",
+   "needle": "> nu",
+   "offset": 4,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 11
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "exp_deep",
+   "file": "exp_deep.go",
+   "text": "package c\n\nfunc fexpdeep() {\n\tp := pt{}\n\t_ = p\n\tvar w int = X\n\t_ = w\n}\n",
+   "needle": "int = X",
+   "offset": 7,
+   "items": [
+    {
+     "label": "p.X",
+     "kind": 5,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "p.X"
+     },
+     "additionalTextEdits": []
+    }
+   ]
   }
- ]
+ ],
+ "files": {
+  "common.go": "package c\n\ntype pt struct {\n\tX    int\n\tName string\n}\n\nfunc takesInt(n int) {}\n\nfunc getA() string { return \"\" }\n\nfunc getB() int { return 0 }\n"
+ }
 }
