@@ -535,15 +535,15 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			}
 		}
 	}
+	if sel == nil {
+		items, more := s.lexicalItems(c, af, pathNodes, path, text, prefix, repl, p, end, snip, qual)
+		return map[string]any{"isIncomplete": more, "items": items}, nil
+	}
 	var importPath string // the package of an unimported X in X.Sel
 	var srcs []srcMember  // its members read from source, when it is not listed
-	if sel != nil {
-		cands = members(c, sel.X, p)
-		if x, ok := sel.X.(*ast.Ident); ok && len(cands) == 0 && unresolved(c, pathNodes, x, p) {
-			importPath, cands, srcs = s.unimportedMembers(c, path, x.Name)
-		}
-	} else {
-		cands = inScope(c, pathNodes, p)
+	cands = members(c, sel.X, p)
+	if x, ok := sel.X.(*ast.Ident); ok && len(cands) == 0 && unresolved(c, pathNodes, x, p) {
+		importPath, cands, srcs = s.unimportedMembers(c, path, x.Name)
 	}
 	type scored struct {
 		name  string
@@ -557,7 +557,7 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		if o == nil || seen[o.Name()] || o.Name() == "_" {
 			continue
 		}
-		if sel != nil && !o.Exported() && o.Pkg() != c.pkg {
+		if !o.Exported() && o.Pkg() != c.pkg {
 			continue
 		}
 		f := fuzzyScore(prefix, o.Name())
@@ -580,10 +580,7 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		if sc[i].score != sc[j].score {
 			return sc[i].score > sc[j].score
 		}
-		if sel != nil {
-			return false // members keep their order: fields, then methods
-		}
-		return sc[i].name < sc[j].name
+		return false // members keep their order: fields, then methods
 	})
 	items := []compItem{}
 	for i, x := range sc {
@@ -624,7 +621,7 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		}
 		items = append(items, it)
 	}
-	if sel != nil && snip && importPath == "" {
+	if snip && importPath == "" {
 		// Postfix completions of x. after its members.
 		for _, it := range s.postfixItems(c, af, pathNodes, sel, path, text, prefix, repl, p, qual) {
 			if len(items) >= 100 {
@@ -633,10 +630,6 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			it.SortText = itoa5(len(items))
 			items = append(items, it)
 		}
-	}
-	if sel == nil && prefix != "" {
-		// Packages the file does not import yet, after the names in scope.
-		items = append(items, s.unimportedPackages(c, af, pathNodes, path, text, prefix, repl, p, len(items))...)
 	}
 	return map[string]any{"isIncomplete": len(sc) > 100, "items": items}, nil
 }
@@ -692,78 +685,6 @@ func (s *server) unimportedMembers(c *checked, file, name string) (string, []typ
 		}
 	}
 	return "", nil, nil
-}
-
-// maxUnimported bounds the completions of packages the file does not import.
-const maxUnimported = 20
-
-// unimportedPackages completes prefix with the names of packages that the
-// file does not import: the standard library and the packages of the
-// workspace graph. Each item adds the import.
-func (s *server) unimportedPackages(c *checked, af *ast.File, nodes []ast.Node, path string, text []byte, prefix string, repl lspRange, p token.Pos, n int) []compItem {
-	taken := map[string]bool{}
-	for _, o := range inScope(c, nodes, p) {
-		if o != nil {
-			taken[o.Name()] = true
-		}
-	}
-	imported := map[string]bool{}
-	for _, spec := range af.Imports {
-		if q, err := strconv.Unquote(spec.Path.Value); err == nil {
-			imported[q] = true
-		}
-	}
-	type cand struct {
-		name, path string
-		score      int
-	}
-	var cs []cand
-	seen := map[string]bool{}
-	consider := func(ip, name string) {
-		if seen[ip] || imported[ip] || taken[name] || name == "main" || name == "" || strings.HasSuffix(name, "_test") {
-			return
-		}
-		seen[ip] = true
-		if f := fuzzyScore(prefix, name); f > 0 && strings.HasPrefix(strings.ToLower(name), strings.ToLower(prefix[:1])) {
-			cs = append(cs, cand{name, ip, f})
-		}
-	}
-	for _, ip := range s.stdPackages() {
-		consider(ip, pathName(ip))
-	}
-	if g := s.peekGraph(path); g != nil {
-		for _, w := range g.pkgs {
-			if m := w.meta; !isStdPath(m.Path) && !strings.HasSuffix(m.ID, ".test") && m.ID == m.Path && importable(m.Path, path, g) && m.Path != c.pkg.Path() {
-				consider(m.Path, m.Name)
-			}
-		}
-	}
-	sort.Slice(cs, func(i, j int) bool {
-		if cs[i].score != cs[j].score {
-			return cs[i].score > cs[j].score
-		}
-		if len(cs[i].path) != len(cs[j].path) {
-			return len(cs[i].path) < len(cs[j].path)
-		}
-		return cs[i].path < cs[j].path
-	})
-	var out []compItem
-	for _, x := range cs {
-		if len(out) == maxUnimported || n+len(out) >= 100 {
-			break
-		}
-		es := importEdits(path, text, x.path, "")
-		if es == nil {
-			continue
-		}
-		it := compItem{Label: x.name, Kind: ckModule, Detail: strconv.Quote(x.path), SortText: itoa5(n + len(out)), AdditionalTextEdits: es}
-		it.TextEdit = &struct {
-			Range   lspRange `json:"range"`
-			NewText string   `json:"newText"`
-		}{repl, x.name}
-		out = append(out, it)
-	}
-	return out
 }
 
 func itoa5(i int) string {
