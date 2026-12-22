@@ -58,6 +58,7 @@ type lexer struct {
 	pkg      *types.Package
 	m        *gMatcher
 	wantType bool
+	inf      inference
 	start    time.Time
 	queue    []lexCand
 	seen     map[types.Object]bool
@@ -132,6 +133,7 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 		return l.result()
 	}
 	l.wantType = wantTypeName(nodes)
+	l.inf = inferExpected(c, nodes, p)
 
 	// The names in scope, innermost first, as gopls's lexical does.
 	var scopes []*types.Scope
@@ -284,12 +286,22 @@ func (l *lexer) search() {
 }
 
 // add scores cand as gopls's addCandidate and item do and keeps it when the
-// name matches. goplz does not infer the expected type yet: gopls also
-// multiplies the score of a candidate of that type by highScore.
+// name matches. A candidate that fits the expected type ranks highScore
+// times higher.
 func (l *lexer) add(cand lexCand) {
 	obj := cand.obj
 	if obj.Name() == "_" {
 		return
+	}
+	ok, invoked := l.inf.matches(&cand, l.wantType)
+	if ok {
+		cand.score *= highScore
+		if p := l.inf.penalty(&cand); p > 0 {
+			cand.score *= 1 - p
+		}
+	}
+	if f, isFunc := obj.(*types.Func); invoked && isFunc && f.Type().(*types.Signature).Recv() != nil {
+		cand.score *= 0.9 // fields and variables before method calls
 	}
 	if !obj.Exported() && obj.Parent() != types.Universe {
 		cand.score *= 1.1
