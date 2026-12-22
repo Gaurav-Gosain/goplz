@@ -406,8 +406,16 @@ type compItem struct {
 		NewText string   `json:"newText"`
 	} `json:"textEdit,omitempty"`
 	// AdditionalTextEdits add the import of a package the file does not
-	// import yet.
+	// import yet, or remove "x." for a postfix completion.
 	AdditionalTextEdits []textEdit `json:"additionalTextEdits,omitempty"`
+	// InsertTextFormat is 2 when NewText is a snippet ($0, ${1:}).
+	InsertTextFormat int           `json:"insertTextFormat,omitempty"`
+	LabelDetails     *labelDetails `json:"labelDetails,omitempty"`
+}
+
+type labelDetails struct {
+	Detail      string `json:"detail,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // LSP completion item kinds.
@@ -422,7 +430,29 @@ const (
 	ckStruct    = 22
 	ckClass     = 7
 	ckKeyword   = 14
+	ckSnippet   = 15
 )
+
+// itemDetail is the detail of a completion item as gopls writes it: the
+// type, with struct{...} and interface{...} for the body of a type.
+func itemDetail(obj types.Object, q types.Qualifier) string {
+	switch o := obj.(type) {
+	case *types.TypeName:
+		u := o.Type().Underlying()
+		if types.IsInterface(u) {
+			return "interface{...}"
+		}
+		if _, ok := u.(*types.Struct); ok {
+			return "struct{...}"
+		}
+		return types.TypeString(u, q)
+	case *types.Var:
+		if _, ok := o.Type().(*types.Struct); ok {
+			return "struct{...}"
+		}
+	}
+	return types.TypeString(obj.Type(), q)
+}
 
 func itemKind(obj types.Object) int {
 	switch o := obj.(type) {
@@ -473,7 +503,14 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 	}
 	prefix := string(text[start:off])
 	line := pos.Line
-	repl := rangeOf(text, line, start-offsetOf(text, line, 0), line, off-offsetOf(text, line, 0))
+	// The item replaces the whole identifier under the cursor, as gopls's
+	// does: the part after the cursor too.
+	end := off
+	for end < len(text) && isIdentByte(text[end]) && text[end] < 0x80 {
+		end++
+	}
+	repl := rangeOf(text, line, start-offsetOf(text, line, 0), line, end-offsetOf(text, line, 0))
+	snip := s.snippets.Load()
 	qual := func(q *types.Package) string {
 		if q == c.pkg {
 			return ""
@@ -543,6 +580,9 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		if sc[i].score != sc[j].score {
 			return sc[i].score > sc[j].score
 		}
+		if sel != nil {
+			return false // members keep their order: fields, then methods
+		}
 		return sc[i].name < sc[j].name
 	})
 	items := []compItem{}
@@ -556,13 +596,26 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		} else {
 			it.Kind = itemKind(x.obj)
 			if _, ok := x.obj.(*types.PkgName); !ok {
-				it.Detail = types.TypeString(x.obj.Type(), qual)
+				it.Detail = itemDetail(x.obj, qual)
+			}
+		}
+		newText := x.name
+		if snip {
+			it.InsertTextFormat = 2
+			if f, ok := x.obj.(*types.Func); ok && (end >= len(text) || text[end] != '(') {
+				// A call with the cursor in its parentheses, as gopls
+				// writes it with placeholders off.
+				if f.Type().(*types.Signature).Params().Len() == 0 {
+					newText += "()"
+				} else {
+					newText += "(${1:})"
+				}
 			}
 		}
 		it.TextEdit = &struct {
 			Range   lspRange `json:"range"`
 			NewText string   `json:"newText"`
-		}{repl, x.name}
+		}{repl, newText}
 		if importPath != "" {
 			if it.AdditionalTextEdits = importEdits(path, text, importPath, ""); it.AdditionalTextEdits == nil {
 				continue
@@ -570,6 +623,16 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 			it.Detail += " (from " + strconv.Quote(importPath) + ")"
 		}
 		items = append(items, it)
+	}
+	if sel != nil && snip && importPath == "" {
+		// Postfix completions of x. after its members.
+		for _, it := range s.postfixItems(c, af, pathNodes, sel, path, text, prefix, repl, p, qual) {
+			if len(items) >= 100 {
+				break
+			}
+			it.SortText = itoa5(len(items))
+			items = append(items, it)
+		}
 	}
 	if sel == nil && prefix != "" {
 		// Packages the file does not import yet, after the names in scope.

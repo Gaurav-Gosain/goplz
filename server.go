@@ -188,6 +188,7 @@ type server struct {
 	cfg       Config
 	out       *writer
 	workDone  atomic.Bool  // the client takes work done progress
+	snippets  atomic.Bool  // the client takes snippets in completions
 	lineFold  atomic.Bool  // the client folds whole lines only (lineFoldingOnly)
 	goprivate *string      // GOPRIVATE of the session, read on the first document link request
 	testLens  atomic.Bool  // the client turned on the "test" code lens
@@ -397,6 +398,11 @@ func (s *server) handle(m *message) {
 					FoldingRange struct {
 						LineFoldingOnly bool `json:"lineFoldingOnly"`
 					} `json:"foldingRange"`
+					Completion struct {
+						CompletionItem struct {
+							SnippetSupport bool `json:"snippetSupport"`
+						} `json:"completionItem"`
+					} `json:"completion"`
 				} `json:"textDocument"`
 			} `json:"capabilities"`
 			InitializationOptions struct {
@@ -410,6 +416,7 @@ func (s *server) handle(m *message) {
 		}
 		_ = json.Unmarshal(m.Params, &ip)
 		s.workDone.Store(ip.Capabilities.Window.WorkDoneProgress)
+		s.snippets.Store(ip.Capabilities.TextDocument.Completion.CompletionItem.SnippetSupport)
 		s.lineFold.Store(ip.Capabilities.TextDocument.FoldingRange.LineFoldingOnly)
 		s.testLens.Store(ip.InitializationOptions.Codelenses["test"])
 		s.hints.Store(int64(hintSet(ip.InitializationOptions.Hints)))
