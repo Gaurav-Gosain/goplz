@@ -11,8 +11,8 @@ import (
 
 // TestCompletionAsGopls: snippet, postfix, deep and keyword completions as
 // gopls gives them, ranked by the expected type of the place, and literal candidates
-// (T{}, make, func), as gopls gives them. testdata/completion_gopls.json holds gopls's items at
-// fixed places of a fixture (probes lsp-cp9, lsp-cp10 and lsp-cp11). Each gopls item must come from
+// (T{}, make, func) and append statements, as gopls gives them. testdata/completion_gopls.json holds gopls's items at
+// fixed places of a fixture (probes lsp-cp9 to lsp-cp12). Each gopls item must come from
 // goplz with the same kind, detail and snippet format, the same text after
 // its edits, and in the same order. goplz may give more items. The data
 // leaves out gopls's items for packages of the probe's module cache (the

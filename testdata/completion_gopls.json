@@ -1,5 +1,5 @@
 {
- "gopls": "gopls v0.24.0, probes lsp-cp9, lsp-cp10 and lsp-cp11 (2026-12-22), snippetSupport on, default settings",
+ "gopls": "gopls v0.24.0, probes lsp-cp9, lsp-cp10, lsp-cp11 and lsp-cp12 (2026-12-22), snippetSupport on, default settings",
  "cases": [
   {
    "name": "snip_std",
@@ -3873,10 +3873,877 @@
      "additionalTextEdits": []
     }
    ]
+  },
+  {
+   "name": "app_rhs",
+   "file": "app_rhs.go",
+   "text": "package c\n\nfunc appRhs() {\n\tvar s []int\n\ts = ap\n\t_ = s\n}\n",
+   "needle": "s = ap",
+   "offset": 6,
+   "items": [
+    {
+     "label": "append(s, )",
+     "kind": 3,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 5
+       },
+       "end": {
+        "line": 4,
+        "character": 7
+       }
+      },
+      "newText": "append(s, ${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "append",
+     "kind": 3,
+     "detail": "func(slice []Type, elems ...Type) []Type",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 5
+       },
+       "end": {
+        "line": 4,
+        "character": 7
+       }
+      },
+      "newText": "append(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "appID",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 5
+       },
+       "end": {
+        "line": 4,
+        "character": 7
+       }
+      },
+      "newText": "appID()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "appRhs",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 5
+       },
+       "end": {
+        "line": 4,
+        "character": 7
+       }
+      },
+      "newText": "appRhs()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "appSel",
+     "kind": 3,
+     "detail": "func(b *box)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 5
+       },
+       "end": {
+        "line": 4,
+        "character": 7
+       }
+      },
+      "newText": "appSel(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "app_sel",
+   "file": "app_sel.go",
+   "text": "package c\n\nfunc appSel(b *box) {\n\tb.ite\n}\n",
+   "needle": "b.ite",
+   "offset": 5,
+   "items": [
+    {
+     "label": "items",
+     "kind": 5,
+     "detail": "[]int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 3,
+        "character": 3
+       },
+       "end": {
+        "line": 3,
+        "character": 6
+       }
+      },
+      "newText": "items"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "items = append(b.items, )",
+     "kind": 3,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 3,
+        "character": 3
+       },
+       "end": {
+        "line": 3,
+        "character": 6
+       }
+      },
+      "newText": "items = append(b.items, ${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "app_id",
+   "file": "app_id.go",
+   "text": "package c\n\nfunc appID() {\n\tvar nums []string\n\tnum\n\t_ = nums\n}\n",
+   "needle": "\tnum\n",
+   "offset": 4,
+   "items": [
+    {
+     "label": "nums",
+     "kind": 6,
+     "detail": "[]string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 4
+       }
+      },
+      "newText": "nums"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "nums = append(nums, )",
+     "kind": 3,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 4
+       }
+      },
+      "newText": "nums = append(nums, ${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "err_i",
+   "file": "err_i.go",
+   "text": "package c\n\nfunc errI() (int, string, error) {\n\tf, err := open()\n\ti\n\t_ = f\n\treturn 0, \"\", nil\n}\n",
+   "needle": "\ti\n",
+   "offset": 2,
+   "items": [
+    {
+     "label": "if",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "if"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "imag",
+     "kind": 3,
+     "detail": "func(c complex128) float64",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "imag(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "int"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int16",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "int16"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int32",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "int32"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int64",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "int64"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int8",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "int8"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "appID",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "appID()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errI",
+     "kind": 3,
+     "detail": "func() (int, string, error)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "errI()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errIfer",
+     "kind": 3,
+     "detail": "func() error",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 1
+       },
+       "end": {
+        "line": 4,
+        "character": 2
+       }
+      },
+      "newText": "errIfer()"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "err_ifer",
+   "file": "err_ifer.go",
+   "text": "package c\n\nfunc errIfer() error {\n\tf, err := open()\n\tif er\n\t_ = f\n\treturn nil\n}\n",
+   "needle": "if er",
+   "offset": 5,
+   "items": [
+    {
+     "label": "err",
+     "kind": 6,
+     "detail": "error",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "err"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errI",
+     "kind": 3,
+     "detail": "func() (int, string, error)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "errI()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errIfer",
+     "kind": 3,
+     "detail": "func() error",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "errIfer()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "error",
+     "kind": 8,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "error"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "err.Error",
+     "kind": 2,
+     "detail": "func() string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "err.Error()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errIfer().Error",
+     "kind": 2,
+     "detail": "func() string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "errIfer().Error()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "f.Chdir().Error",
+     "kind": 2,
+     "detail": "func() string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 6
+       }
+      },
+      "newText": "f.Chdir().Error()"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "ret",
+   "file": "ret.go",
+   "text": "package c\n\nfunc retZero() (int, string, *box, []int, error) {\n\tret\n}\n",
+   "needle": "ret\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "retZero",
+     "kind": 3,
+     "detail": "func() (int, string, *box, []int, error)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 3,
+        "character": 1
+       },
+       "end": {
+        "line": 3,
+        "character": 4
+       }
+      },
+      "newText": "retZero()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "return ",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 3,
+        "character": 1
+       },
+       "end": {
+        "line": 3,
+        "character": 4
+       }
+      },
+      "newText": "return "
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "err_test",
+   "file": "err_test.go",
+   "text": "package c\n\nimport \"testing\"\n\nfunc TestErr(t *testing.T) {\n\tf, err := open()\n\ti\n\t_ = f\n}\n",
+   "needle": "\ti\n",
+   "offset": 2,
+   "items": [
+    {
+     "label": "if",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "if"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "imag",
+     "kind": 3,
+     "detail": "func(c complex128) float64",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "imag(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "int"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int16",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "int16"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int32",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "int32"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int64",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "int64"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int8",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "int8"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "testing.Init",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "testing.Init()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "testing.InternalBenchmark",
+     "kind": 22,
+     "detail": "struct{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "testing.InternalBenchmark"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "testing.InternalExample",
+     "kind": 22,
+     "detail": "struct{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "testing.InternalExample"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "appID",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "appID()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errI",
+     "kind": 3,
+     "detail": "func() (int, string, error)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "errI()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "errIfer",
+     "kind": 3,
+     "detail": "func() error",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 1
+       },
+       "end": {
+        "line": 6,
+        "character": 2
+       }
+      },
+      "newText": "errIfer()"
+     },
+     "additionalTextEdits": []
+    }
+   ]
   }
  ],
  "files": {
   "common.go": "package c\n\ntype pt struct {\n\tX    int\n\tName string\n}\n\nfunc takesInt(n int) {}\n\nfunc getA() string { return \"\" }\n\nfunc getB() int { return 0 }\n",
-  "generic.go": "package c\n\nfunc gid[T any](t T) T { return t }\n\nfunc gpair[K comparable, V any](k K, v V) map[K]V { return nil }\n"
+  "generic.go": "package c\n\nfunc gid[T any](t T) T { return t }\n\nfunc gpair[K comparable, V any](k K, v V) map[K]V { return nil }\n",
+  "stmt_common.go": "package c\n\nimport \"os\"\n\ntype box struct {\n\titems []int\n\tname  string\n}\n\nfunc open() (*os.File, error) { return os.Open(\"x\") }\n"
  }
 }
