@@ -1,5 +1,5 @@
 {
- "gopls": "gopls v0.24.0, probes lsp-cp9 and lsp-cp10 (2026-12-22), snippetSupport on, default settings",
+ "gopls": "gopls v0.24.0, probes lsp-cp9, lsp-cp10 and lsp-cp11 (2026-12-22), snippetSupport on, default settings",
  "cases": [
   {
    "name": "snip_std",
@@ -2669,9 +2669,1214 @@
      "additionalTextEdits": []
     }
    ]
+  },
+  {
+   "name": "lit_named",
+   "file": "lit_named.go",
+   "text": "package c\n\nfunc flitnamed() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar v pt = p\n\t_ = v\n}\n",
+   "needle": "= p\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "pt{}",
+     "kind": 6,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 12
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "pt{$0\\}"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "pt",
+     "kind": 22,
+     "detail": "struct{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 12
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "pt"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "panic",
+     "kind": 3,
+     "detail": "func(v any)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 12
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "panic(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "print",
+     "kind": 3,
+     "detail": "func(args ...Type)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 12
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "print(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "println",
+     "kind": 3,
+     "detail": "func(args ...Type)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 12
+       },
+       "end": {
+        "line": 5,
+        "character": 13
+       }
+      },
+      "newText": "println(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "lit_ptr",
+   "file": "lit_ptr.go",
+   "text": "package c\n\nfunc flitptr() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar v *pt = p\n\t_ = v\n}\n",
+   "needle": "= p\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "&pt{}",
+     "kind": 6,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "&pt{$0\\}"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "pt",
+     "kind": 22,
+     "detail": "struct{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "pt"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "panic",
+     "kind": 3,
+     "detail": "func(v any)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "panic(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "print",
+     "kind": 3,
+     "detail": "func(args ...Type)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "print(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "println",
+     "kind": 3,
+     "detail": "func(args ...Type)",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 13
+       },
+       "end": {
+        "line": 5,
+        "character": 14
+       }
+      },
+      "newText": "println(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "lit_slice",
+   "file": "lit_slice.go",
+   "text": "package c\n\nfunc flitslice() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar v []int = i\n\t_ = v\n}\n",
+   "needle": "= i\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "[]int{}",
+     "kind": 6,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "[]int{$0\\}"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "make([]int, 0)",
+     "kind": 3,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "make([]int, ${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "imag",
+     "kind": 3,
+     "detail": "func(c complex128) float64",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "imag(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "int"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int16",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "int16"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int32",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "int32"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int64",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "int64"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "int8",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 15
+       },
+       "end": {
+        "line": 5,
+        "character": 16
+       }
+      },
+      "newText": "int8"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "lit_map",
+   "file": "lit_map.go",
+   "text": "package c\n\nfunc flitmap() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar v map[string]int = m\n\t_ = v\n}\n",
+   "needle": "= m\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "map[string]int{}",
+     "kind": 6,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 24
+       },
+       "end": {
+        "line": 5,
+        "character": 25
+       }
+      },
+      "newText": "map[string]int{$0\\}"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "make(map[string]int)",
+     "kind": 3,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 24
+       },
+       "end": {
+        "line": 5,
+        "character": 25
+       }
+      },
+      "newText": "make(map[string]int)"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "make",
+     "kind": 3,
+     "detail": "func(t Type, size ...int) Type",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 24
+       },
+       "end": {
+        "line": 5,
+        "character": 25
+       }
+      },
+      "newText": "make(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "max",
+     "kind": 3,
+     "detail": "func(x T, y ...T) T",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 24
+       },
+       "end": {
+        "line": 5,
+        "character": 25
+       }
+      },
+      "newText": "max(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "min",
+     "kind": 3,
+     "detail": "func(x T, y ...T) T",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 24
+       },
+       "end": {
+        "line": 5,
+        "character": 25
+       }
+      },
+      "newText": "min(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "lit_func",
+   "file": "lit_func.go",
+   "text": "package c\n\nfunc flitfunc() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar v func(int) string = f\n\t_ = v\n}\n",
+   "needle": "= f\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "func(...) {}",
+     "kind": 6,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "func(i int) string {$0\\}"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fbiappend",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fbiappend()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fbidelete",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fbidelete()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fbimake",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fbimake()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fgenarg",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fgenarg()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fgenret",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fgenret()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fgenstd",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "fgenstd()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "flitfunc",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "flitfunc()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "flitmap",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "flitmap()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "flitnamed",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "flitnamed()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "flitptr",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "flitptr()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "flitslice",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "flitslice()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "false",
+     "kind": 21,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "false"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "float32",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "float32"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "float64",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 26
+       },
+       "end": {
+        "line": 5,
+        "character": 27
+       }
+      },
+      "newText": "float64"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "bi_append",
+   "file": "bi_append.go",
+   "text": "package c\n\nfunc fbiappend() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar xs []int\n\txs = append(xs, num)\n}\n",
+   "needle": "xs, num",
+   "offset": 7,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 17
+       },
+       "end": {
+        "line": 6,
+        "character": 20
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 17
+       },
+       "end": {
+        "line": 6,
+        "character": 20
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 17
+       },
+       "end": {
+        "line": 6,
+        "character": 20
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "bi_make",
+   "file": "bi_make.go",
+   "text": "package c\n\nfunc fbimake() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\t_ = make([]int, num)\n}\n",
+   "needle": "int, num",
+   "offset": 8,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "bi_delete",
+   "file": "bi_delete.go",
+   "text": "package c\n\nfunc fbidelete() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tm := map[string]int{}\n\tdelete(m, num)\n}\n",
+   "needle": "m, num",
+   "offset": 6,
+   "items": [
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 11
+       },
+       "end": {
+        "line": 6,
+        "character": 14
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 11
+       },
+       "end": {
+        "line": 6,
+        "character": 14
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 11
+       },
+       "end": {
+        "line": 6,
+        "character": 14
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "gen_ret",
+   "file": "gen_ret.go",
+   "text": "package c\n\nfunc fgenret() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tvar x int = gid(num)\n\t_ = x\n}\n",
+   "needle": "gid(num",
+   "offset": 7,
+   "items": [
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 17
+       },
+       "end": {
+        "line": 5,
+        "character": 20
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "gen_arg",
+   "file": "gen_arg.go",
+   "text": "package c\n\nfunc fgenarg() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\t_ = gpair[string](num)\n}\n",
+   "needle": "](num",
+   "offset": 5,
+   "items": [
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 19
+       },
+       "end": {
+        "line": 5,
+        "character": 22
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 19
+       },
+       "end": {
+        "line": 5,
+        "character": 22
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 19
+       },
+       "end": {
+        "line": 5,
+        "character": 22
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "gen_std",
+   "file": "gen_std.go",
+   "text": "package c\n\nimport \"slices\"\n\nfunc fgenstd() {\n\tnumA, numB, numC := \"\", 0, false\n\t_, _, _ = numA, numB, numC\n\tints := []int{}\n\t_ = slices.Contains(ints, num)\n}\n",
+   "needle": "ints, num",
+   "offset": 9,
+   "items": [
+    {
+     "label": "numA",
+     "kind": 6,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 8,
+        "character": 27
+       },
+       "end": {
+        "line": 8,
+        "character": 30
+       }
+      },
+      "newText": "numA"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numB",
+     "kind": 6,
+     "detail": "int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 8,
+        "character": 27
+       },
+       "end": {
+        "line": 8,
+        "character": 30
+       }
+      },
+      "newText": "numB"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "numC",
+     "kind": 6,
+     "detail": "bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 8,
+        "character": 27
+       },
+       "end": {
+        "line": 8,
+        "character": 30
+       }
+      },
+      "newText": "numC"
+     },
+     "additionalTextEdits": []
+    }
+   ]
   }
  ],
  "files": {
-  "common.go": "package c\n\ntype pt struct {\n\tX    int\n\tName string\n}\n\nfunc takesInt(n int) {}\n\nfunc getA() string { return \"\" }\n\nfunc getB() int { return 0 }\n"
+  "common.go": "package c\n\ntype pt struct {\n\tX    int\n\tName string\n}\n\nfunc takesInt(n int) {}\n\nfunc getA() string { return \"\" }\n\nfunc getB() int { return 0 }\n",
+  "generic.go": "package c\n\nfunc gid[T any](t T) T { return t }\n\nfunc gpair[K comparable, V any](k K, v V) map[K]V { return nil }\n"
  }
 }
