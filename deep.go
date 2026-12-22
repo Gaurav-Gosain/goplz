@@ -61,6 +61,7 @@ type lexer struct {
 	m        *gMatcher
 	wantType bool
 	inf      inference
+	sliceAt  map[int]bool // the items whose object is a slice, by index
 	snip     bool
 	qual     types.Qualifier
 	raw      func(label string, kind int, detail, newText string) compItem
@@ -79,9 +80,9 @@ type lexer struct {
 
 // lexicalItems completes the identifier before the cursor outside a
 // selector. more reports items cut at 100.
-func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path string, text []byte, prefix string, repl lspRange, p token.Pos, end int, snip bool, qual types.Qualifier) (items []compItem, more bool) {
+func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path string, text []byte, prefix string, repl lspRange, p token.Pos, end int, snip bool, qual types.Qualifier, sel *ast.SelectorExpr) (items []compItem, more bool) {
 	goroot := s.buildContext().GOROOT
-	l := &lexer{pkg: c.pkg, m: newGMatcher(prefix), start: time.Now(), seen: map[types.Object]bool{}, msets: map[msKey]*types.MethodSet{}, kwSeen: map[string]bool{}}
+	l := &lexer{pkg: c.pkg, m: newGMatcher(prefix), start: time.Now(), seen: map[types.Object]bool{}, msets: map[msKey]*types.MethodSet{}, kwSeen: map[string]bool{}, sliceAt: map[int]bool{}}
 	edit := func(it *compItem, newText string) {
 		if snip {
 			it.InsertTextFormat = 2
@@ -148,6 +149,14 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 	}
 	l.wantType = wantTypeName(nodes)
 	l.inf = inferExpected(c, nodes, p)
+	if sel != nil {
+		// The members of x in x.sel, as gopls's selector: no literals and
+		// no keywords.
+		l.selector(c, sel)
+		l.search()
+		l.statements(c, nodes, p)
+		return l.result()
+	}
 	l.injectType(l.inf.objType)
 
 	// The names in scope, innermost first, as gopls's lexical does.
@@ -203,6 +212,7 @@ func (s *server) lexicalItems(c *checked, af *ast.File, nodes []ast.Node, path s
 	}
 	l.search()
 	l.keywords(nodes, p)
+	l.statements(c, nodes, p)
 	return l.result()
 }
 
@@ -340,6 +350,11 @@ func (l *lexer) add(cand lexCand) {
 		return
 	}
 	if it, ok := l.mk(name, obj, cand.imp); ok {
+		if obj.Type() != nil {
+			if _, isSl := obj.Type().Underlying().(*types.Slice); isSl {
+				l.sliceAt[len(l.items)] = true
+			}
+		}
 		l.items = append(l.items, lexItem{it, cand.score})
 	}
 }

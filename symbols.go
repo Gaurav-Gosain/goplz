@@ -536,7 +536,21 @@ func (s *server) completion(path string, pos lspPos) (any, error) {
 		}
 	}
 	if sel == nil {
-		items, more := s.lexicalItems(c, af, pathNodes, path, text, prefix, repl, p, end, snip, qual)
+		items, more := s.lexicalItems(c, af, pathNodes, path, text, prefix, repl, p, end, snip, qual, nil)
+		return map[string]any{"isIncomplete": more, "items": items}, nil
+	}
+	if selectable(c, sel.X) {
+		items, more := s.lexicalItems(c, af, pathNodes, path, text, prefix, repl, p, end, snip, qual, sel)
+		if snip {
+			// Postfix completions of x. after its members.
+			for _, it := range s.postfixItems(c, af, pathNodes, sel, path, text, prefix, repl, p, qual) {
+				if len(items) >= 100 {
+					break
+				}
+				it.SortText = itoa5(len(items))
+				items = append(items, it)
+			}
+		}
 		return map[string]any{"isIncomplete": more, "items": items}, nil
 	}
 	var importPath string // the package of an unimported X in X.Sel

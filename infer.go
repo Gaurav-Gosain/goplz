@@ -50,6 +50,7 @@ type inference struct {
 	modifiers         []typeMod
 	objKind           objKind
 	penalized         []penalized
+	objChain          []types.Object // x and its selections in x.sel: "a.b" in a.b.c
 }
 
 // penalized is a candidate that the place makes less likely: a case already
@@ -768,13 +769,14 @@ func (inf *inference) assigneesMatch(cand *lexCand, sig *types.Signature) bool {
 // penalty lowers a candidate that the place makes less likely: 0.1 for a
 // case already in the switch, 0.9 for the slice that append appends to.
 func (inf *inference) penalty(cand *lexCand) float64 {
+	full := append(append(inf.objChain[:len(inf.objChain):len(inf.objChain)], cand.path...), cand.obj)
 	for _, pz := range inf.penalized {
 		chain := pz.chain
-		if len(chain) != len(cand.path)+1 || chain[len(chain)-1] != cand.obj {
+		if len(chain) != len(full) {
 			continue
 		}
 		same := true
-		for i, o := range cand.path {
+		for i, o := range full {
 			if chain[i] != o {
 				same = false
 				break
