@@ -244,6 +244,23 @@ type sessionCheck struct {
 	skey  string
 }
 
+// cleanups counts the removals of temp directories of ended sessions.
+var cleanups sync.WaitGroup
+
+// WaitCleanup waits at most d for the temp directories of ended sessions to
+// go away. The goplz command calls it before it exits.
+func WaitCleanup(d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		cleanups.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+	}
+}
+
 // Serve runs the server on one client connection until exit or EOF.
 func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	if cfg.Log == nil {
@@ -267,7 +284,15 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	if rm == nil {
 		rm = os.RemoveAll
 	}
-	defer rm(tmp)
+	defer func() {
+		// The removal runs on after the session ends: an rmdir on a
+		// stalled disk once held up the exit for over 10 s.
+		cleanups.Add(1)
+		go func() {
+			defer cleanups.Done()
+			_ = rm(tmp)
+		}()
+	}()
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}

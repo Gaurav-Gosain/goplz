@@ -91,7 +91,11 @@ func serve() int {
 		Worker:  goplz.ExecWorker([]string{exe, "-check"}),
 		Indexer: goplz.ExecIndexer([]string{exe, "-index"}),
 	}
-	return fail("goplz", goplz.Serve(cfg, os.Stdin, os.Stdout))
+	err = goplz.Serve(cfg, os.Stdin, os.Stdout)
+	// The temp directory goes away after the session; wait for it a short
+	// time only, so that a stalled disk does not hold up the exit.
+	goplz.WaitCleanup(2 * time.Second)
+	return fail("goplz", err)
 }
 
 // forward copies the session between stdin and stdout and the daemon.
