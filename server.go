@@ -43,6 +43,9 @@ type Config struct {
 	// Indexer computes package indexes. Nil runs it in this process
 	// (tests); the goplz command runs it in child processes.
 	Indexer func(IndexRequest) ([]*Index, error)
+	// removeTemp, if set, removes the session's temp directory in place of
+	// os.RemoveAll (tests).
+	removeTemp func(string) error
 }
 
 // Shared is what the sessions of one process share: realms of imported
@@ -260,7 +263,11 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	rm := cfg.removeTemp
+	if rm == nil {
+		rm = os.RemoveAll
+	}
+	defer rm(tmp)
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
