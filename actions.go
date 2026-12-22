@@ -33,7 +33,7 @@ type lspDiag struct {
 }
 
 // codeActionKinds are the kinds codeActions can return.
-var codeActionKinds = []string{"quickfix", "source.organizeImports", "refactor.rewrite"}
+var codeActionKinds = []string{"quickfix", "source.organizeImports", "refactor.extract", "refactor.rewrite"}
 
 // wants reports whether the client asked for actions of kind (only is the
 // context.only filter; empty means every kind).
@@ -73,6 +73,7 @@ func (s *server) codeActions(uri, path string, rng lspRange, only []string, invo
 			out = append(out, a)
 		}
 	}
+	out = append(out, s.extractVariables(uri, path, rng, only)...)
 	if wants(only, "refactor.rewrite.fillStruct") {
 		if a, ok := s.fillStruct(uri, path, rng); ok {
 			out = append(out, a)
