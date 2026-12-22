@@ -9,11 +9,13 @@ import (
 	"testing"
 )
 
-// TestCompletionAsGopls: snippet and postfix completions as gopls gives
-// them. testdata/completion_gopls.json holds gopls's items at fixed places
-// of a fixture (probe lsp-cp9). Each gopls item must come from goplz with the
-// same kind, detail and snippet format, the same text after its edits, and
-// in the same order. goplz may give more items.
+// TestCompletionAsGopls: snippet, postfix, deep and keyword completions as
+// gopls gives them. testdata/completion_gopls.json holds gopls's items at
+// fixed places of a fixture (probe lsp-cp9). Each gopls item must come from
+// goplz with the same kind, detail and snippet format, the same text after
+// its edits, and in the same order. goplz may give more items. The data
+// leaves out gopls's items for packages of the probe's module cache: the
+// test module requires nothing.
 func TestCompletionAsGopls(t *testing.T) {
 	env := testEnv(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

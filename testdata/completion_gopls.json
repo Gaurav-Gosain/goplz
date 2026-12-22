@@ -1486,6 +1486,648 @@
      ]
     }
    ]
+  },
+  {
+   "name": "deep_field",
+   "file": "deep_field.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fdeepfield() {\n\ts := person{}\n\t_ = s\n\t_ = Na\n}\n",
+   "needle": "_ = Na",
+   "offset": 6,
+   "items": [
+    {
+     "label": "s.Name",
+     "kind": 5,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 5
+       },
+       "end": {
+        "line": 21,
+        "character": 7
+       }
+      },
+      "newText": "s.Name"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.NewReader",
+     "kind": 3,
+     "detail": "func(s string) *strings.Reader",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 5
+       },
+       "end": {
+        "line": 21,
+        "character": 7
+       }
+      },
+      "newText": "strings.NewReader(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.NewReplacer",
+     "kind": 3,
+     "detail": "func(oldnew ...string) *strings.Replacer",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 5
+       },
+       "end": {
+        "line": 21,
+        "character": 7
+       }
+      },
+      "newText": "strings.NewReplacer(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "deep_typed",
+   "file": "deep_typed.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fdeeptyped() {\n\ts := person{}\n\t_ = s\n\tvar n string = Na\n\t_ = n\n}\n",
+   "needle": "var n string = Na",
+   "offset": 17,
+   "items": [
+    {
+     "label": "s.Name",
+     "kind": 5,
+     "detail": "string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 16
+       },
+       "end": {
+        "line": 21,
+        "character": 18
+       }
+      },
+      "newText": "s.Name"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.NewReader",
+     "kind": 3,
+     "detail": "func(s string) *strings.Reader",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 16
+       },
+       "end": {
+        "line": 21,
+        "character": 18
+       }
+      },
+      "newText": "strings.NewReader(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.NewReplacer",
+     "kind": 3,
+     "detail": "func(oldnew ...string) *strings.Replacer",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 16
+       },
+       "end": {
+        "line": 21,
+        "character": 18
+       }
+      },
+      "newText": "strings.NewReplacer(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "kw_stmt",
+   "file": "kw_stmt.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fkwstmt() {\n\tret\n}\n",
+   "needle": "\tret\n",
+   "offset": 4,
+   "items": [
+    {
+     "label": "return",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 4
+       }
+      },
+      "newText": "return"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.Repeat",
+     "kind": 3,
+     "detail": "func(s string, count int) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 4
+       }
+      },
+      "newText": "strings.Repeat(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "kw_for",
+   "file": "kw_for.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fkwfor() {\n\tfo\n}\n",
+   "needle": "\tfo\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "for",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "for"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "format",
+     "kind": 9,
+     "detail": "\"go/format\"",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "format"
+     },
+     "additionalTextEdits": [
+      {
+       "range": {
+        "start": {
+         "line": 3,
+         "character": 8
+        },
+        "end": {
+         "line": 3,
+         "character": 8
+        }
+       },
+       "newText": "\"\n\t\"fmt"
+      },
+      {
+       "range": {
+        "start": {
+         "line": 4,
+         "character": 2
+        },
+        "end": {
+         "line": 4,
+         "character": 2
+        }
+       },
+       "newText": "go/"
+      },
+      {
+       "range": {
+        "start": {
+         "line": 4,
+         "character": 3
+        },
+        "end": {
+         "line": 4,
+         "character": 3
+        }
+       },
+       "newText": "or"
+      },
+      {
+       "range": {
+        "start": {
+         "line": 4,
+         "character": 4
+        },
+        "end": {
+         "line": 4,
+         "character": 4
+        }
+       },
+       "newText": "a"
+      }
+     ]
+    },
+    {
+     "label": "fmt.FormatString",
+     "kind": 3,
+     "detail": "func(state fmt.State, verb rune) string",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fmt.FormatString(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fmt.Formatter",
+     "kind": 8,
+     "detail": "interface{...}",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fmt.Formatter"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.EqualFold",
+     "kind": 3,
+     "detail": "func(s string, t string) bool",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "strings.EqualFold(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fkwfor",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fkwfor()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fposterr",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fposterr()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fpostmap",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fpostmap()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fpostptr",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fpostptr()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fpostslice",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fpostslice()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fpostslicefor",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fpostslicefor()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fpoststr",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fpoststr()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fsniplocal",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fsniplocal()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "fsnipmethod",
+     "kind": 3,
+     "detail": "func()",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "fsnipmethod()"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "float32",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "float32"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "float64",
+     "kind": 7,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 1
+       },
+       "end": {
+        "line": 19,
+        "character": 3
+       }
+      },
+      "newText": "float64"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "kw_top",
+   "file": "kw_top.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nty\n",
+   "needle": "\nty\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "type",
+     "kind": 14,
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 18,
+        "character": 0
+       },
+       "end": {
+        "line": 18,
+        "character": 2
+       }
+      },
+      "newText": "type"
+     },
+     "additionalTextEdits": []
+    }
+   ]
+  },
+  {
+   "name": "stmt_iferr",
+   "file": "stmt_iferr.go",
+   "text": "package c\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype person struct{ Name string }\n\nfunc (p *person) Greet(who string, n int) string { return who }\n\nfunc helper(a int, b string) (string, error) { return b, nil }\n\nvar _ = errors.New\nvar _ = fmt.Sprint\nvar _ = strings.Split\n\nfunc fstmtiferr() {\n\t_, err := helper(1, \"\")\n\tif\n}\n",
+   "needle": "\tif\n",
+   "offset": 3,
+   "items": [
+    {
+     "label": "strings.IndexFunc",
+     "kind": 3,
+     "detail": "func(s string, f func(rune) bool) int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 1
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "strings.IndexFunc(${1:})"
+     },
+     "additionalTextEdits": []
+    },
+    {
+     "label": "strings.LastIndexFunc",
+     "kind": 3,
+     "detail": "func(s string, f func(rune) bool) int",
+     "insertTextFormat": 2,
+     "textEdit": {
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 1
+       },
+       "end": {
+        "line": 20,
+        "character": 3
+       }
+      },
+      "newText": "strings.LastIndexFunc(${1:})"
+     },
+     "additionalTextEdits": []
+    }
+   ]
   }
  ]
 }
