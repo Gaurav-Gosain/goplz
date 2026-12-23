@@ -1120,7 +1120,12 @@ func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
 		// From the workspace graph when it costs no go list.
 		root := s.roots[path]
 		if root == "" {
-			root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+			// For background work the gate looks at the pause when the go
+			// env starts: after a wait for the cache of roots too.
+			var err error
+			if root, err = s.cfg.Shared.rootOfCtx(s.goCtx(bg), s.cfg.Env, dirOf(path)); err != nil {
+				return nil, err
+			}
 		}
 		if m = metaFromGraph(s.cheapGraph(root, s.dirtyDocs()), path); m != nil {
 			s.roots[path] = root
@@ -1475,12 +1480,12 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 				})
 			}
 		}()
+		// A check in this process (RunCheck, also when the Config names
+		// it) runs its go commands through the pause gate. A worker
+		// process gets no pause signal: its memory is not the daemon's.
+		req.ctx = s.goCtx(true)
 		run := s.cfg.Worker
 		if run == nil {
-			// In this process the worker's go commands go through the
-			// pause gate. A worker process gets no pause signal: its
-			// memory is not the daemon's.
-			req.ctx = s.goCtx(true)
 			run = RunCheck
 		}
 		if s.noBackground() {
@@ -1560,8 +1565,8 @@ func (s *server) diagnoseImporters(path string) {
 		names, d.changed = d.changed, nil
 	}
 	root := s.roots[path]
-	if root == "" {
-		root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+	if root == "" && err == nil {
+		root, err = s.cfg.Shared.rootOfCtx(s.goCtx(true), s.cfg.Env, dirOf(path))
 	}
 	s.mu.Unlock()
 	if err != nil {
