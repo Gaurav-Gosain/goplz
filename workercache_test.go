@@ -628,3 +628,52 @@ func TestWorkerCacheEmptyLastGOARCH(t *testing.T) {
 		t.Errorf("386 before an empty GOARCH: %v, want the overflow of int", res.Diags)
 	}
 }
+
+// TestWorkerCacheLookupListings: a lookup lists q from b, as the entry
+// says, and then misses on a changed file. The check that follows must
+// list q as a cold check does: the import moved from b to a, and a
+// replaces q with another copy.
+func TestWorkerCacheLookupListings(t *testing.T) {
+	env := append(testEnv(t), "GOWORK=off")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	checks := countChecks(t)
+	mod := func(name, q string) string {
+		return "module example.com/" + name + "\n\ngo 1.22\n\nrequire example.com/q v0.0.0\n\nreplace example.com/q => " + q + "\n"
+	}
+	const uses = "\n\nimport \"example.com/q\"\n\nvar X string = q.S\n"
+	dir := writeTree(t, map[string]string{
+		"a/go.mod":  mod("a", "../q1"),
+		"a/a.go":    "package a\n\nvar A = 1\n",
+		"b/go.mod":  mod("b", "../q2"),
+		"b/b.go":    "package b" + uses,
+		"q1/go.mod": "module example.com/q\n\ngo 1.22\n",
+		"q1/q.go":   "package q\n\nvar S = 1\n",
+		"q2/go.mod": "module example.com/q\n\ngo 1.22\n",
+		"q2/q.go":   "package q\n\nvar S = \"s\"\n",
+	})
+	meta := func(name string) *pkgMeta {
+		d := filepath.Join(dir, name)
+		return &pkgMeta{ID: "example.com/" + name, Path: "example.com/" + name, Name: name, Dir: d,
+			Files: []string{filepath.Join(d, name+".go")}, Root: d, GoVersion: "go1.22"}
+	}
+	req := func() CheckRequest {
+		return CheckRequest{File: filepath.Join(dir, "a", "a.go"), Env: env, Overlays: map[string]string{},
+			Pkgs: []*pkgMeta{meta("a"), meta("b")}, Exports: map[string]listed{}}
+	}
+	res := hitThenMiss(t, checks, req(), func() {
+		if err := os.WriteFile(filepath.Join(dir, "a", "a.go"), []byte("package a"+uses), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "b", "b.go"), []byte("package b\n\nvar B = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}, req)
+	if !resultHas(res, "cannot use") {
+		t.Errorf("a imports q (q1, S an int): %v, want the type error", res.Diags)
+	}
+	// And a cold check agrees.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	if cold := serveCheck(t, req()); !reflect.DeepEqual(cold, res) {
+		t.Errorf("cold check: %v, want %v", cold, res)
+	}
+}
