@@ -72,6 +72,8 @@ type Shared struct {
 	heap       heapPause
 	bg         admission               // the background checks in flight
 	flights    map[string]*checkFlight // the checks in flight by checkJob.skey; under mu
+	watchMu    sync.Mutex              // held while a watch event acts (actOnChange)
+	watched    map[string]watchState   // file states at the last watch event acted on, by realm key and path; under mu
 	workers    admission               // the worker runs in flight
 }
 
@@ -658,9 +660,27 @@ func (s *server) handle(m *message) {
 		s.mu.Unlock()
 		s.schedule(path, 0, false)
 	case "workspace/didChangeWatchedFiles":
+		var wp struct {
+			Changes []struct {
+				URI string `json:"uri"`
+			} `json:"changes"`
+		}
+		_ = json.Unmarshal(m.Params, &wp)
+		stamps := map[string]watchStamp{}
+		for _, c := range wp.Changes {
+			p := uriPath(c.URI)
+			stamps[p] = watchStampOf(p)
+		}
+		// The shared realm and the graphs once per change; the session's
+		// own listing and checks on every event.
+		acted := s.actOnChange(stamps)
 		s.mu.Lock()
-		s.staleGraphs()
-		s.dropRealm()
+		if acted {
+			// actOnChange marked the shared realm stale. Only the
+			// session's pointer goes here: a realm that another session
+			// made after that stays.
+			s.realm = nil
+		}
 		s.metas = map[string]*pkgMeta{}
 		s.cache = nil
 		s.srcPkgs, s.dirImps = nil, nil

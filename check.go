@@ -45,7 +45,8 @@ type realm struct {
 	// now, without mu held; the channel closes when it ends.
 	listing map[string]chan struct{}
 	sizes   types.Sizes
-	overlay string // go command overlay of unsaved documents, or ""
+	overlay string    // go command overlay of unsaved documents, or ""
+	born    time.Time // when the realm was made: it reads files after it
 
 	// A session with unsaved documents checks against a child of the shared
 	// realm: it has the export listing of its base, and reads the packages
@@ -153,7 +154,7 @@ func newRealmCtx(ctx context.Context, env []string, overlay string) (*realm, err
 
 func newRealmSizes(env []string, overlay string, sizes types.Sizes) *realm {
 	return &realm{env: env, fset: token.NewFileSet(), pkgs: map[string]*types.Package{}, read: map[string]bool{},
-		exports: map[string]listed{}, sizes: sizes, overlay: overlay}
+		exports: map[string]listed{}, sizes: sizes, overlay: overlay, born: time.Now()}
 }
 
 func goEnvOf(env []string, k string) string {

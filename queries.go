@@ -41,6 +41,7 @@ type graphEntry struct {
 	man   *manifest // nil while it is being written
 	stale bool
 	used  time.Time // the last request that got g; under sharedIndex.mu
+	born  time.Time // when the load that made g began to read the files
 }
 
 // graphIdle is how long a graph that no request used stays in memory.
@@ -167,11 +168,12 @@ func (s *server) graphAtBg(root, overlay string, dirty map[string][]byte, bg boo
 		return nil, errPaused
 	}
 	env := envKey(s.cfg.Env)
+	born := time.Now()
 	g, err := loadGraphCtx(s.goCtx(bg), s.cfg.Env, root, overlay)
 	if err != nil {
 		return nil, err
 	}
-	ent := &graphEntry{g: g, used: time.Now()}
+	ent := &graphEntry{g: g, used: time.Now(), born: born}
 	si.mu.Lock()
 	si.graphs[k] = ent
 	si.mu.Unlock()
@@ -232,6 +234,7 @@ func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 	if m == nil {
 		return nil
 	}
+	born := time.Now() // the check of the manifest reads the files
 	ok, changed := m.valid(si.hasher)
 	if !ok || !m.headsMatch(dirty) {
 		return nil
@@ -241,7 +244,7 @@ func (s *server) cheapGraph(root string, dirty map[string][]byte) *graph {
 		g = e.g
 	}
 	si.mu.Lock()
-	si.graphs[k] = &graphEntry{g: g, man: m, used: time.Now()}
+	si.graphs[k] = &graphEntry{g: g, man: m, used: time.Now(), born: born}
 	si.mu.Unlock()
 	if changed {
 		m.saveLater()
