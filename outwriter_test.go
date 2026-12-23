@@ -93,24 +93,47 @@ func TestOutWriterCoalesces(t *testing.T) {
 	readOut(t, peer, begin, b, other, report, end, a, begin, report, end, partial, partial, outResponse(1))
 }
 
-func TestOutWriterEviction(t *testing.T) {
+// TestOutWriterFull: a newer message of the same key replaces the pending
+// one also at the limit. A message that finds the queue full drops none:
+// a dropped clear or end leaves a stale error or progress in the editor.
+// The writer stops and closes the connection, so the session ends.
+func TestOutWriterFull(t *testing.T) {
 	w, peer := stalledOut(t, 3, 0)
+	// Before the overflow: net.Pipe refuses a deadline once the other end
+	// is closed.
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	begin := outProgress("a", "begin", "start")
-	end := outProgress("a", "end", "done")
-	enqueueOut(t, w, begin, outDiag("a", 1), outDiag("b", 1), end)
-	readOut(t, peer, begin, outDiag("b", 1), end)
+	enqueueOut(t, w, begin, outDiag("a", 1), outDiag("b", 1), outDiag("a", 2))
+	if err := w.Enqueue(outProgress("a", "end", "done")); !errors.Is(err, ErrOutQueueFull) {
+		t.Fatalf("full queue: got %v, want ErrOutQueueFull", err)
+	}
+	select {
+	case <-w.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a full queue did not stop the writer")
+	}
+	if err := w.Enqueue(outDiag("c", 1)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("enqueue after a full queue: got %v", err)
+	}
+	if _, err := io.ReadAll(peer); err != nil {
+		t.Fatalf("peer read: got %v, want the end of the connection", err)
+	}
 }
 
 func TestOutWriterStalledResponses(t *testing.T) {
 	w, peer := stalledOut(t, 2, 0)
 	enqueueOut(t, w, outDiag("a", 1))
-	var want []message
+	var resps []message
 	for i := 1; i <= 1000; i++ {
-		want = append(want, outResponse(i))
+		resps = append(resps, outResponse(i))
 	}
+	// Responses beyond the limit drop nothing: the diagnostics go first.
+	want := append([]message{outDiag("a", 1)}, resps...)
 	done := make(chan error, 1)
 	go func() {
-		for _, m := range want {
+		for _, m := range resps {
 			if err := w.write(m); err != nil {
 				done <- err
 				return
@@ -125,9 +148,6 @@ func TestOutWriterStalledResponses(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("enqueue blocked on the stalled connection")
-	}
-	if err := w.Enqueue(outDiag("b", 1)); !errors.Is(err, ErrOutQueueFull) {
-		t.Fatalf("full queue: got %v", err)
 	}
 	readOut(t, peer, want...)
 }
