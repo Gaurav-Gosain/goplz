@@ -60,6 +60,9 @@ type Shared struct {
 	std    map[string][]string      // standard library import paths by environment
 	ctxs   map[string]build.Context // build context by environment
 	ctxMu  sync.Mutex               // held while a build context is made
+
+	heapSource func() uint64 // the live heap (tests); nil: liveHeap
+	heapEvery  time.Duration // how often the heap is read (tests); 0: heapSampleEvery
 }
 
 // NewShared returns an empty Shared.
