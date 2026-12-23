@@ -58,11 +58,11 @@ func TestRealmsBounded(t *testing.T) {
 // recently used ones go until their share covers the excess.
 func TestRealmsBoundedByHeap(t *testing.T) {
 	env := testEnv(t)
-	defer func(n uint64, f func() uint64) { sharedHeapBudget, liveHeap = n, f }(sharedHeapBudget, liveHeap)
+	defer func(n uint64) { sharedHeapBudget = n }(sharedHeapBudget)
 	sharedHeapBudget = 1 << 20
-	liveHeap = func() uint64 { return 1 << 30 } // far over the budget
 	const src = "package a\n\nimport \"strings\"\n\nfunc A() string { return strings.ToUpper(\"a\") }\n"
 	sh := NewShared()
+	sh.heapSource = func() uint64 { return 1 << 30 } // far over the budget, under the heap cap
 	var clients []*client
 	var dirs []string
 	for range 3 {

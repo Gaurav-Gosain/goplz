@@ -63,6 +63,7 @@ type Shared struct {
 
 	heapSource func() uint64 // the live heap (tests); nil: liveHeap
 	heapEvery  time.Duration // how often the heap is read (tests); 0: heapSampleEvery
+	heap       heapPause
 }
 
 // NewShared returns an empty Shared.
@@ -304,6 +305,8 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.ctx = ctx
 	defer cancel()
+	cfg.Shared.join(s)
+	defer cfg.Shared.leave(s)
 	msgs, errc := make(chan *message), make(chan error, 1)
 	go func() {
 		r := newReader(in)
@@ -968,7 +971,7 @@ func (sh *Shared) trimRealmsByHeap(keep string, live uint64) int {
 // live heap is over sharedHeapBudget. A session that had a dropped realm
 // gets a new one when it next asks. The caller holds sh.mu.
 func (sh *Shared) trimRealms(keep string) {
-	defer func() { sh.trimRealmsByHeap(keep, liveHeap()) }()
+	defer func() { sh.trimRealmsByHeap(keep, sh.heapNow()) }()
 	var total int64
 	keys := make([]string, 0, len(sh.realms))
 	for k, r := range sh.realms {
@@ -1002,7 +1005,7 @@ func (sh *Shared) dropIdleRealms(idle time.Duration) bool {
 			last = k
 		}
 	}
-	sh.trimRealmsByHeap(last, liveHeap())
+	sh.trimRealmsByHeap(last, sh.heapNow())
 	return len(sh.realms) < n
 }
 
@@ -1117,9 +1120,19 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 // checkedFor returns the package of path checked with bodies in its open
 // files and in path.
 func (s *server) checkedFor(path string) (*checked, error) {
+	return s.checkedAt(path, false)
+}
+
+// checkedAt is checkedFor; for a background check (bg) it returns
+// errPaused when the daemon paused while it ran go list or waited for the
+// realm.
+func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 	meta, err := s.metaFor(path)
 	if err != nil {
 		return nil, err
+	}
+	if bg && s.noBackground() {
+		return nil, errPaused
 	}
 	bodies := map[string]bool{path: true}
 	for _, f := range meta.Files {
@@ -1155,6 +1168,11 @@ func (s *server) checkedFor(path string) (*checked, error) {
 	if c == nil {
 		end := s.progress("Loading "+meta.Path, "go list and type check")
 		r.mu.Lock()
+		if bg && s.noBackground() {
+			r.mu.Unlock()
+			end()
+			return nil, errPaused
+		}
 		c = check(r, meta, s.source, bodies, false)
 		c.realm = r
 		r.mu.Unlock()
@@ -1258,7 +1276,14 @@ func (s *server) scheduleWorker(path string, delay time.Duration, importers bool
 const msgNoModule = "This file is outside a Go module. No go.mod is in its directory or above it, so goplz does not check the file. To check it, run go mod init at the root of the module."
 
 func (s *server) diagnose(path string, withWorker bool) {
+	if s.noBackground() {
+		return
+	}
 	s.mu.Lock()
+	if s.noBackground() {
+		s.mu.Unlock()
+		return
+	}
 	meta, err := s.metaFor(path)
 	if errors.Is(err, errNoModule) {
 		// One diagnostic that says why, and no go list per edit.
@@ -1282,9 +1307,16 @@ func (s *server) diagnose(path string, withWorker bool) {
 	for _, f := range meta.Files {
 		s.files[meta.ID][f] = true
 	}
+	if s.noBackground() { // go list ran meanwhile
+		s.mu.Unlock()
+		return
+	}
 	var live *checked
 	if s.anyOpen(meta) {
-		live, _ = s.checkedFor(firstOpen(meta, s.docs))
+		if live, err = s.checkedAt(firstOpen(meta, s.docs), true); errors.Is(err, errPaused) {
+			s.mu.Unlock()
+			return
+		}
 	}
 	s.publishPkg(meta, live)
 	if !withWorker {
@@ -1316,7 +1348,14 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		}
 		return
 	}
+	if s.noBackground() {
+		return // a resync runs it again
+	}
 	s.mu.Lock()
+	if s.noBackground() {
+		s.mu.Unlock()
+		return
+	}
 	key := ""
 	for _, m := range metas {
 		key += m.ID + "\x00"
@@ -1384,6 +1423,9 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		if run == nil {
 			run = RunCheck
 		}
+		if s.noBackground() {
+			return
+		}
 		res, err := run(req)
 		if err != nil {
 			s.cfg.Log("worker %s: %v", metas[0].ID, err)
@@ -1391,6 +1433,9 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.noBackground() {
+			return // the result and its live checks go: a resync makes them again
+		}
 		byPkg := map[string]map[string][]diag{}
 		for _, d := range res.Diags {
 			id := d.Pkg
@@ -1417,7 +1462,13 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 			s.workerVer[m.ID] = wv
 			var live *checked
 			if s.anyOpen(m) {
-				live, _ = s.checkedFor(firstOpen(m, s.docs))
+				if s.noBackground() {
+					return
+				}
+				var err error
+				if live, err = s.checkedAt(firstOpen(m, s.docs), true); errors.Is(err, errPaused) {
+					return
+				}
 			}
 			s.publishPkg(m, live)
 		}
@@ -1435,7 +1486,14 @@ type workRun struct {
 // diagnoseImporters checks the workspace packages that import the package
 // of path, directly or not, when the workspace graph is at hand.
 func (s *server) diagnoseImporters(path string) {
+	if s.noBackground() {
+		return
+	}
 	s.mu.Lock()
+	if s.noBackground() {
+		s.mu.Unlock()
+		return
+	}
 	meta, err := s.metaFor(path)
 	var names []string
 	if d := s.docs[path]; d != nil {
@@ -1452,6 +1510,9 @@ func (s *server) diagnoseImporters(path string) {
 	g, err := s.graphAt(root, "", nil)
 	if err != nil {
 		s.cfg.Log("importers of %s: %v", path, err)
+		return
+	}
+	if s.noBackground() {
 		return
 	}
 	s.mu.Lock()
@@ -1516,6 +1577,10 @@ func (s *server) diagnoseImporters(path string) {
 		}
 		n++
 		s.mu.Lock()
+		if s.noBackground() {
+			s.mu.Unlock()
+			return
+		}
 		if s.anyOpen(m) {
 			s.mu.Unlock()
 			continue // open importers have their live check
@@ -1529,6 +1594,10 @@ func (s *server) diagnoseImporters(path string) {
 		s.mu.Unlock()
 		t0 := time.Now()
 		r.mu.Lock()
+		if s.noBackground() {
+			r.mu.Unlock()
+			return
+		}
 		c := check(r, m, func(p string) ([]byte, bool) {
 			if t, ok := docs[p]; ok {
 				return t, true
