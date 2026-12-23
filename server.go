@@ -48,6 +48,9 @@ type Config struct {
 	removeTemp func(string) error
 	// idleAfter, if set, replaces sessionIdle (tests).
 	idleAfter time.Duration
+	// writeTimeout, if set, bounds each write to a client connection
+	// (tests).
+	writeTimeout time.Duration
 }
 
 // Shared is what the sessions of one process share: realms of imported
