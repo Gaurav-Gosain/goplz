@@ -56,7 +56,7 @@ func TestStoppedSessionFreesRealm(t *testing.T) {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_ = Serve(Config{Env: env, Shared: shared, NoMemoryLimit: true, Log: noLog, Indexer: noIndexer, Worker: noWorker, writeTimeout: 300 * time.Millisecond}, sc, sc)
+		_ = Serve(Config{Env: env, Shared: shared, NoMemoryLimit: true, Log: noLog, Indexer: noIndexer, Worker: noWorker, writeTimeout: 5 * time.Second}, sc, sc)
 	}()
 	t.Cleanup(func() {
 		_ = os.Remove(marker)
@@ -84,7 +84,8 @@ func TestStoppedSessionFreesRealm(t *testing.T) {
 	}
 	time.Sleep(time.Second) // the worker run of the open ends
 	// From here on the client reads nothing. The reply to documentSymbol
-	// times out; organize imports waits in the go list of fmt.
+	// times out after 5 s; before that, organize imports waits in the go
+	// list of fmt.
 	td := map[string]any{"uri": pathURI(fp)}
 	go func() {
 		_ = w.write(message{JSONRPC: "2.0", ID: raw(2), Method: "textDocument/documentSymbol", Params: raw(map[string]any{"textDocument": td})})
@@ -94,6 +95,8 @@ func TestStoppedSessionFreesRealm(t *testing.T) {
 	select {
 	case <-entered:
 	case <-served:
+		// The case of the test is a go list that runs when the session ends.
+		t.Fatal("the session ended before organize imports started the go list of fmt")
 	case <-time.After(30 * time.Second):
 		t.Fatalf("organize imports did not reach the go list of fmt in 30 s\n%s", goroutines())
 	}
