@@ -406,6 +406,16 @@ func lookupCheck(ctx context.Context, r *realm, snap *snapshot, dirs []string, k
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// The listings of a lookup that misses go: the check after it lists
+	// as a cold check does (a module decides which copy of an import it
+	// gets, and the entry's directories may no longer be right).
+	exports, listedFrom := maps.Clone(r.exports), maps.Clone(r.listedFrom)
+	hit := false
+	defer func() {
+		if !hit {
+			r.exports, r.listedFrom = exports, listedFrom
+		}
+	}()
 	for _, d := range order {
 		if ps := from[d]; len(ps) > 0 {
 			slices.Sort(ps)
@@ -459,5 +469,6 @@ func lookupCheck(ctx context.Context, r *realm, snap *snapshot, dirs []string, k
 			return CheckResult{}, false
 		}
 	}
+	hit = true
 	return *e.Res, true
 }
