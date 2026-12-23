@@ -73,6 +73,7 @@ func (s *server) codeActions(uri, path string, rng lspRange, only []string, invo
 			out = append(out, a)
 		}
 	}
+	out = append(out, s.extractFunctions(uri, path, rng, only)...)
 	out = append(out, s.extractVariables(uri, path, rng, only)...)
 	if wants(only, "refactor.rewrite.fillStruct") {
 		if a, ok := s.fillStruct(uri, path, rng); ok {
