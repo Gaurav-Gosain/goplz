@@ -1274,14 +1274,18 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 func (s *server) runCheck(j *checkJob, bg bool) (*checked, error) {
 	end := s.progress("Loading "+j.meta.Path, "go list and type check")
 	defer end()
-	j.r.mu.Lock()
-	if bg && s.noBackground() {
-		j.r.mu.Unlock()
+	c := func() *checked {
+		j.r.mu.Lock()
+		defer j.r.mu.Unlock() // also after a panic in the check
+		if bg && s.noBackground() {
+			return nil
+		}
+		return checkCtx(s.goCtx(bg), j.r, j.meta, j.src, j.bodies, false)
+	}()
+	if c == nil {
 		return nil, errPaused
 	}
-	c := checkCtx(s.goCtx(bg), j.r, j.meta, j.src, j.bodies, false)
 	c.realm = j.r
-	j.r.mu.Unlock()
 	if c.paused || bg && s.noBackground() {
 		// A pause came in the check: a listing it needed did not run, so
 		// its errors may be wrong. It is not kept.

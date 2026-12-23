@@ -102,9 +102,7 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	}
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
-		r.mu.Lock()
-		c := checkCtx(ctx, r, meta, src, nil, true)
-		r.mu.Unlock()
+		c := r.checkLocked(ctx, meta, src, true)
 		if c.paused {
 			return CheckResult{}, errPaused // its errors may be wrong
 		}

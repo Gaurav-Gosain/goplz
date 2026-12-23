@@ -674,12 +674,14 @@ func (s *server) unimportedMembers(c *checked, file, name string) (string, []typ
 	choices, sibling := s.memberChoices(c, file, name)
 	for i, p := range choices {
 		r := s.getRealm()
-		r.mu.Lock()
 		var pkg *types.Package
-		if r.listedPath(p) {
-			pkg, _ = r.load(meta.Dir, p, map[string]bool{})
-		}
-		r.mu.Unlock()
+		func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.listedPath(p) {
+				pkg, _ = r.load(meta.Dir, p, map[string]bool{})
+			}
+		}()
 		if pkg != nil {
 			var out []types.Object
 			for _, n := range pkg.Scope().Names() {

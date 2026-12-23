@@ -102,9 +102,7 @@ func (r *realm) child(fromSource map[string]bool, src sourceFunc, key string) *r
 	c := newRealmSizes(r.env, "", r.sizes)
 	c.fset = r.fset // one position space: the child shares packages of r
 	r.mu.Lock()
-	for p, l := range r.exports {
-		c.exports[p] = l
-	}
+	maps.Copy(c.exports, r.exports)
 	r.mu.Unlock()
 	c.base, c.fromSource, c.src, c.key = r, fromSource, src, key
 	return c
@@ -201,9 +199,12 @@ func (r *realm) ensureUnlocked(ctx context.Context, dir string, paths []string) 
 	if len(missing) == 0 {
 		return
 	}
-	r.mu.Unlock()
-	out, err := r.list(ctx, dir, missing)
-	r.mu.Lock()
+	out, err := func() ([]byte, error) {
+		r.mu.Unlock()
+		// Also after a panic: the caller's deferred unlock needs the lock.
+		defer r.mu.Lock()
+		return r.list(ctx, dir, missing)
+	}()
 	if !errors.Is(err, errPaused) {
 		r.merge(missing, out)
 	}
@@ -301,9 +302,11 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 	l := r.exports[path]
 	if r.base != nil && !r.reaches(path) {
 		// The unsaved documents cannot change it: the base realm's package.
-		r.base.mu.Lock()
-		p, err := r.base.loadCtx(ctx, dir, path, map[string]bool{})
-		r.base.mu.Unlock()
+		p, err := func() (*types.Package, error) {
+			r.base.mu.Lock()
+			defer r.base.mu.Unlock() // also after a panic in the load
+			return r.base.loadCtx(ctx, dir, path, map[string]bool{})
+		}()
 		if err == nil {
 			r.pkgs[path] = p
 			r.read[path] = true
@@ -467,6 +470,14 @@ func stripBodies(f *ast.File) {
 }
 
 // diag is one diagnostic, in byte positions (0-based line, byte column).
+// checkLocked is checkCtx with no bodies map, under r.mu: the lock goes
+// also after a panic.
+func (r *realm) checkLocked(ctx context.Context, meta *pkgMeta, src sourceFunc, full bool) *checked {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return checkCtx(ctx, r, meta, src, nil, full)
+}
+
 // onCheck, when set (tests), is called with the file count of each check
 // as it starts and as it ends.
 var onCheck atomic.Pointer[func(files int, start bool)]
