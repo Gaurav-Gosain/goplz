@@ -167,7 +167,7 @@ func (s *server) graphAtBg(root, overlay string, dirty map[string][]byte, bg boo
 		return nil, errPaused
 	}
 	env := envKey(s.cfg.Env)
-	g, err := loadGraph(s.cfg.Env, root, overlay)
+	g, err := loadGraphCtx(s.goCtx(bg), s.cfg.Env, root, overlay)
 	if err != nil {
 		return nil, err
 	}

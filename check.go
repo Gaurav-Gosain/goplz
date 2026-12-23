@@ -2,9 +2,11 @@ package goplz
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -153,23 +155,33 @@ func goEnvOf(env []string, k string) string {
 
 // ensure lists the export data of paths and their dependencies.
 func (r *realm) ensure(dir string, paths []string) {
+	r.ensureCtx(context.Background(), dir, paths)
+}
+
+// ensureCtx is ensure for the work of ctx. A listing refused in a pause
+// records nothing: the packages stay missing, not failed.
+func (r *realm) ensureCtx(ctx context.Context, dir string, paths []string) {
 	if missing := r.missing(paths); len(missing) > 0 {
-		r.merge(missing, r.list(dir, missing))
+		if out, err := r.list(ctx, dir, missing); !errors.Is(err, errPaused) {
+			r.merge(missing, out)
+		}
 	}
 }
 
 // ensureUnlocked is ensure for a caller that holds r.mu and has not started
 // to type check: go list runs with the lock released. A cold build cache can
 // make it run for a minute, and other sessions read the realm meanwhile.
-func (r *realm) ensureUnlocked(dir string, paths []string) {
+func (r *realm) ensureUnlocked(ctx context.Context, dir string, paths []string) {
 	missing := r.missing(paths)
 	if len(missing) == 0 {
 		return
 	}
 	r.mu.Unlock()
-	out := r.list(dir, missing)
+	out, err := r.list(ctx, dir, missing)
 	r.mu.Lock()
-	r.merge(missing, out)
+	if !errors.Is(err, errPaused) {
+		r.merge(missing, out)
+	}
 }
 
 func (r *realm) missing(paths []string) []string {
@@ -183,7 +195,7 @@ func (r *realm) missing(paths []string) []string {
 }
 
 // list runs go list for missing; it reads only fields that do not change.
-func (r *realm) list(dir string, missing []string) []byte {
+func (r *realm) list(ctx context.Context, dir string, missing []string) ([]byte, error) {
 	// No -export: it compiles every package that the build cache lacks.
 	// Packages without export data are checked from source once and then
 	// read from the export cache.
@@ -191,8 +203,7 @@ func (r *realm) list(dir string, missing []string) []byte {
 	if r.overlay != "" {
 		args = append(args, "-overlay", r.overlay)
 	}
-	out, _ := goCmd(r.env, dir, append(args, missing...)...)
-	return out
+	return goCmdCtx(ctx, r.env, dir, append(args, missing...)...)
 }
 
 // merge records the output of list; entries already there stay.
@@ -228,6 +239,7 @@ func (r *realm) merge(missing []string, out []byte) {
 
 // importer imports for one package, through its import map.
 type importer struct {
+	ctx     context.Context // nil: foreground work
 	r       *realm
 	meta    *pkgMeta
 	sources map[string]bool // packages being checked from source (cycle guard)
@@ -244,19 +256,28 @@ func (im *importer) Import(path string) (*types.Package, error) {
 	if i := strings.Index(id, " ["); i >= 0 {
 		id = id[:i]
 	}
-	return im.r.load(im.meta.Dir, id, im.sources)
+	ctx := im.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return im.r.loadCtx(ctx, im.meta.Dir, id, im.sources)
 }
 
 func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package, error) {
+	return r.loadCtx(context.Background(), dir, path, sources)
+}
+
+// loadCtx is load for the work of ctx (goCmdCtx).
+func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[string]bool) (*types.Package, error) {
 	if r.read[path] {
 		return r.pkgs[path], nil
 	}
-	r.ensure(dir, []string{path})
+	r.ensureCtx(ctx, dir, []string{path})
 	l := r.exports[path]
 	if r.base != nil && !r.reaches(path) {
 		// The unsaved documents cannot change it: the base realm's package.
 		r.base.mu.Lock()
-		p, err := r.base.load(dir, path, map[string]bool{})
+		p, err := r.base.loadCtx(ctx, dir, path, map[string]bool{})
 		r.base.mu.Unlock()
 		if err == nil {
 			r.pkgs[path] = p
@@ -304,7 +325,7 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 	}
 	meta := &pkgMeta{ID: path, Path: path, Name: l.Name, Dir: l.Dir, ImportMap: l.ImportMap}
 	nerr := 0
-	conf := types.Config{Importer: &importer{r: r, meta: meta, sources: sources}, Error: func(err error) {
+	conf := types.Config{Importer: &importer{ctx: ctx, r: r, meta: meta, sources: sources}, Error: func(err error) {
 		if softError(err) {
 			return // imports used only in the emptied bodies
 		}
@@ -468,6 +489,12 @@ type sourceFunc func(path string) ([]byte, bool)
 // full checks every file with bodies. The caller holds r.mu; check releases
 // it while go list runs, before the type check.
 func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
+	return checkCtx(context.Background(), r, meta, src, bodies, full)
+}
+
+// checkCtx is check for the work of ctx: for background work no go
+// command starts in a pause (goCmdCtx).
+func checkCtx(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
 	t0 := time.Now()
 	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
 		diags: map[string][]diag{}, text: map[string][]byte{}}
@@ -515,8 +542,8 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	slices.Sort(imports)
 	tParse := time.Now()
 	imports = slices.Compact(imports)
-	r.ensureUnlocked(meta.Dir, imports)
-	r.prefetch(imports)
+	r.ensureUnlocked(ctx, meta.Dir, imports)
+	r.prefetch(ctx, imports)
 	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},
@@ -533,7 +560,7 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 	}
 	c.list, c.sizes = files, r.sizes
 	conf := types.Config{
-		Importer:    &importer{r: r, meta: meta, sources: map[string]bool{}},
+		Importer:    &importer{ctx: ctx, r: r, meta: meta, sources: map[string]bool{}},
 		GoVersion:   meta.GoVersion,
 		FakeImportC: true,
 		Sizes:       r.sizes,

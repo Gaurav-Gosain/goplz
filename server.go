@@ -1108,7 +1108,7 @@ func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
 		if bg && s.noBackground() {
 			return nil, errPaused
 		}
-		if m, err = pkgFor(s.cfg.Env, path, ov); err != nil {
+		if m, err = pkgForCtx(s.goCtx(bg), s.cfg.Env, path, ov); err != nil {
 			return nil, err
 		}
 	}
@@ -1182,10 +1182,15 @@ func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 			end()
 			return nil, errPaused
 		}
-		c = check(r, meta, s.source, bodies, false)
+		c = checkCtx(s.goCtx(bg), r, meta, s.source, bodies, false)
 		c.realm = r
 		r.mu.Unlock()
 		end()
+		if bg && s.noBackground() {
+			// A pause came in the check: a listing it needed did not run,
+			// so its errors may be wrong. It is not kept.
+			return nil, errPaused
+		}
 		if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
 			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
 		}
@@ -1614,7 +1619,7 @@ func (s *server) diagnoseImporters(path string) {
 			r.mu.Unlock()
 			return
 		}
-		c := check(r, m, func(p string) ([]byte, bool) {
+		c := checkCtx(s.goCtx(true), r, m, func(p string) ([]byte, bool) {
 			if t, ok := docs[p]; ok {
 				return t, true
 			}
@@ -1622,6 +1627,9 @@ func (s *server) diagnoseImporters(path string) {
 			return b, err == nil
 		}, nil, true)
 		r.mu.Unlock()
+		if s.noBackground() {
+			return // a pause came in the check: its errors may be wrong
+		}
 		tm := c.timing
 		s.cfg.Log("importer %s in %v: parse %v, go list %v, type check %v, %d errors", m.ID, time.Since(t0), tm.parse, tm.list, tm.check, len(c.diags))
 		s.mu.Lock()

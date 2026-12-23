@@ -3,9 +3,11 @@ package goplz
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -369,6 +371,12 @@ func workspaceRoot(env []string, dir string) string {
 }
 
 func loadGraph(env []string, root, overlay string) (*graph, error) {
+	return loadGraphCtx(context.Background(), env, root, overlay)
+}
+
+// loadGraphCtx is loadGraph for the work of ctx: no go command of it
+// starts in a pause of background work (goCmdCtx).
+func loadGraphCtx(ctx context.Context, env []string, root, overlay string) (*graph, error) {
 	args := []string{"list", "-e", "-test", "-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Imports,ImportMap,ForTest,Module,Standard"}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
@@ -376,18 +384,22 @@ func loadGraph(env []string, root, overlay string) (*graph, error) {
 	patterns := []string{"./..."}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err == nil {
 		// ./... stops at nested modules: list every workspace module.
-		if mods, err := goCmd(env, root, "list", "-m", "-f", "{{.Path}}"); err == nil {
+		if mods, err := goCmdCtx(ctx, env, root, "list", "-m", "-f", "{{.Path}}"); err == nil {
 			patterns = nil
 			for _, m := range strings.Fields(string(mods)) {
 				patterns = append(patterns, m+"/...")
 			}
 		}
 	}
-	out, err := goCmd(env, root, append(args, patterns...)...)
+	out, err := goCmdCtx(ctx, env, root, append(args, patterns...)...)
 	if err != nil && len(out) == 0 {
 		return nil, err
 	}
-	gover := strings.TrimSpace(string(must(goCmd(env, root, "env", "GOVERSION"))))
+	gv, err := goCmdCtx(ctx, env, root, "env", "GOVERSION")
+	if errors.Is(err, errPaused) {
+		return nil, err
+	}
+	gover := strings.TrimSpace(string(gv))
 	g := &graph{root: root, pkgs: map[string]*wsPkg{}, rdeps: map[string][]string{}, byPath: map[string][]string{}}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {

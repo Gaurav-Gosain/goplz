@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,14 +47,23 @@ type listPkg struct {
 // goCmd runs the go command in dir and returns its stdout. When ListRetry is
 // set, a go list runs once more with the flag it returns.
 func goCmd(env []string, dir string, args ...string) ([]byte, error) {
-	out, err := goCmd1(env, dir, args...)
+	return goCmdCtx(context.Background(), env, dir, args...)
+}
+
+// goCmdCtx is goCmd for the work of ctx: for background work (pauseCtx) no go
+// command starts while the daemon is paused, the retry included.
+func goCmdCtx(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
+	out, err := goCmd1(ctx, env, dir, args...)
+	if errors.Is(err, errPaused) {
+		return nil, err
+	}
 	if len(args) > 0 && args[0] == "list" && ListRetry != nil {
 		text := string(out)
 		if err != nil {
 			text += err.Error()
 		}
 		if f := ListRetry(dir, env, text); f != "" {
-			return goCmd1(env, dir, append([]string{"list", f}, args[1:]...)...)
+			return goCmd1(ctx, env, dir, append([]string{"list", f}, args[1:]...)...)
 		}
 	}
 	return out, err
@@ -73,7 +83,22 @@ var onList atomic.Pointer[func(dir string, args []string)]
 // goLists counts go list runs (tests).
 var goLists atomic.Int64
 
-func goCmd1(env []string, dir string, args ...string) ([]byte, error) {
+// pauseKey marks the context of background work: its value reports whether
+// the daemon is paused (pauseCtx).
+type pauseKey struct{}
+
+// pauseCtx returns ctx for background work that must not start a go
+// command while paused reports true.
+func pauseCtx(ctx context.Context, paused func() bool) context.Context {
+	return context.WithValue(ctx, pauseKey{}, paused)
+}
+
+// goCmd1 starts every go command of goplz: one for background work does not
+// start while the daemon is paused.
+func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
+	if paused, ok := ctx.Value(pauseKey{}).(func() bool); ok && paused() {
+		return nil, errPaused
+	}
 	if len(args) > 0 && args[0] == "list" {
 		goLists.Add(1)
 		if f := onList.Load(); f != nil {
@@ -120,6 +145,10 @@ func inModule(env []string, dir string) bool {
 
 // listDir lists the package in dir and, with tests, its test variants.
 func listDir(env []string, dir string, tests bool, overlay string) ([]listPkg, error) {
+	return listDirCtx(context.Background(), env, dir, tests, overlay)
+}
+
+func listDirCtx(ctx context.Context, env []string, dir string, tests bool, overlay string) ([]listPkg, error) {
 	args := []string{"list", "-e", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,ImportMap,ForTest,Module,Error"}
 	if tests {
 		args = append(args, "-test")
@@ -128,7 +157,7 @@ func listDir(env []string, dir string, tests bool, overlay string) ([]listPkg, e
 		args = append(args, "-overlay", overlay)
 	}
 	args = append(args, ".")
-	out, err := goCmd(env, dir, args...)
+	out, err := goCmdCtx(ctx, env, dir, args...)
 	if err != nil && len(out) == 0 {
 		return nil, err
 	}
@@ -196,9 +225,14 @@ func variantFor(pkgs []listPkg, file string) (*pkgMeta, bool) {
 // does not know (new and unsaved, or a generated overlay) joins the
 // package of its directory.
 func pkgFor(env []string, file, overlay string) (*pkgMeta, error) {
+	return pkgForCtx(context.Background(), env, file, overlay)
+}
+
+// pkgForCtx is pkgFor for the work of ctx (goCmdCtx).
+func pkgForCtx(ctx context.Context, env []string, file, overlay string) (*pkgMeta, error) {
 	dir := filepath.Dir(file)
 	tests := strings.HasSuffix(file, "_test.go")
-	pkgs, err := listDir(env, dir, tests, overlay)
+	pkgs, err := listDirCtx(ctx, env, dir, tests, overlay)
 	if err != nil {
 		return nil, err
 	}

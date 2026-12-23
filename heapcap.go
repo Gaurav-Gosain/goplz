@@ -1,6 +1,7 @@
 package goplz
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"runtime/debug"
@@ -127,6 +128,16 @@ func (sh *Shared) heapStep(stop chan struct{}, live uint64) {
 // each expensive step and after each wait for a lock.
 func (s *server) noBackground() bool {
 	return s.ctx != nil && s.ctx.Err() != nil || s.cfg.Shared.heap.paused.Load()
+}
+
+// goCtx is the context of the go commands of the session's work: for
+// background work (bg) none starts while the daemon is paused, whatever
+// path it takes (goCmd1 refuses it).
+func (s *server) goCtx(bg bool) context.Context {
+	if !bg {
+		return context.Background()
+	}
+	return pauseCtx(context.Background(), s.noBackground)
 }
 
 // resync reloads the session after a pause, as on the first open of

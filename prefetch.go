@@ -1,6 +1,7 @@
 package goplz
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -32,7 +33,7 @@ var prefetchWorkers = min(runtime.GOMAXPROCS(0), 4)
 // have no export data and no export cache entry, and writes their export
 // data to the cache. Without it the realm checks them one by one, under
 // its lock, as the type check imports them. The caller holds r.mu.
-func (r *realm) prefetch(paths []string) {
+func (r *realm) prefetch(ctx context.Context, paths []string) {
 	if r.base != nil || r.overlay != "" || r.src != nil {
 		return
 	}
@@ -92,7 +93,7 @@ func (r *realm) prefetch(paths []string) {
 				if i >= len(nodes) {
 					return
 				}
-				r.checkNode(nodes, i, index, &mu)
+				r.checkNode(ctx, nodes, i, index, &mu)
 			}
 		})
 	}
@@ -112,7 +113,7 @@ func (r *realm) prefetch(paths []string) {
 }
 
 // checkNode checks node i from source, after its deps.
-func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sync.Mutex) {
+func (r *realm) checkNode(ctx context.Context, nodes []srcNode, i int, index map[string]int32, mu *sync.Mutex) {
 	n := &nodes[i]
 	defer close(n.done)
 	for _, d := range n.deps {
@@ -147,7 +148,7 @@ func (r *realm) checkNode(nodes []srcNode, i int, index map[string]int32, mu *sy
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		return r.load(l.Dir, path, map[string]bool{})
+		return r.loadCtx(ctx, l.Dir, path, map[string]bool{})
 	})
 	conf := types.Config{Importer: imp, Error: func(err error) {
 		if softError(err) {
