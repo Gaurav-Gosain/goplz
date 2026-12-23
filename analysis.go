@@ -97,6 +97,9 @@ func analyze(c *checked) []diag {
 			}
 			results[a] = res
 		}()
+		if f := onAnalyzerRun.Load(); f != nil {
+			(*f)(a.Name) // may panic (tests): a failed analyzer
+		}
 		resultOf := map[*analysis.Analyzer]any{}
 		for _, req := range a.Requires {
 			r := run(req)

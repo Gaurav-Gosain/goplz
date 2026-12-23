@@ -68,11 +68,13 @@ func TestCheckReusesUnchangedPackage(t *testing.T) {
 
 	dir := writeTree(t, map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.22\n",
-		"p/p.go": "package p\n\nfunc F() int { return missing }\n",
+		"p/p.go": "package p\n\nimport \"example.com/m/q\"\n\nvar _ = q.S\n\nfunc F() int { return missing }\n",
+		"q/q.go": "package q\n\nvar S = 1\n",
 	})
 	file := filepath.Join(dir, "p", "p.go")
 	const pkg = "example.com/m/p"
-	// Supply the same metadata as the daemon. The file has no imports.
+	// Supply the same metadata as the daemon. The file imports q, so the
+	// dependency inputs count too.
 	// A body error proves that both workers return full diagnostics.
 	req := CheckRequest{
 		File:    file,

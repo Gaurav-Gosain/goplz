@@ -50,6 +50,9 @@ var (
 	checkCacheMax int64 = 256 << 20
 )
 
+// onTrimScan, when set (tests), runs after a trim has read the directory.
+var onTrimScan func()
+
 type checkEntry struct {
 	V   int
 	Key string
@@ -147,6 +150,9 @@ func trimCheckCache(dir, keep string) {
 		total += fi.Size()
 		return nil
 	})
+	if onTrimScan != nil {
+		onTrimScan()
+	}
 	if total <= checkCacheMax {
 		return
 	}

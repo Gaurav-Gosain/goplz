@@ -34,6 +34,9 @@ type CheckResult struct {
 	Diags   []diag
 }
 
+// workerReadFile reads a file from disk for a check (tests replace it).
+var workerReadFile = os.ReadFile
+
 // RunCheck type checks the package of req.File with every function body
 // and returns its diagnostics. It is what the worker process runs.
 func RunCheck(req CheckRequest) (CheckResult, error) {
@@ -49,7 +52,7 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		if t, ok := req.Overlays[path]; ok {
 			return []byte(t), true
 		}
-		b, err := os.ReadFile(path)
+		b, err := workerReadFile(path)
 		return b, err == nil
 	}
 	var r *realm

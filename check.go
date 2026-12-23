@@ -137,6 +137,10 @@ type listed struct {
 // of meta, before it lists their imports.
 var onParsed atomic.Pointer[func(meta *pkgMeta)]
 
+// onAnalyzerRun, when set (tests), is called as each analyzer starts; a
+// panic in it is a failed analyzer.
+var onAnalyzerRun atomic.Pointer[func(name string)]
+
 func newRealm(env []string, overlay string) *realm {
 	r, _ := newRealmCtx(context.Background(), env, overlay)
 	return r
