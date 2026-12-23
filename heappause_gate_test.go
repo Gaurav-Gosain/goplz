@@ -226,3 +226,78 @@ func TestHeapPauseInCheck(t *testing.T) {
 		t.Errorf("resumed: hover of b.B: %q", hv.Contents.Value)
 	}
 }
+
+// TestHeapPauseRootWait: a background diagnosis waits for the cache of
+// workspace roots, and a pause comes in the wait. Its go env for the root
+// does not start.
+func TestHeapPauseRootWait(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := writeTree(t, map[string]string{"go.mod": gateMod, "a/a.go": gateA, "b/b.go": gateB})
+	aFile := filepath.Join(dir, "a", "a.go")
+	h := newHeapCtl()
+	rec := recordGo(t, h.sh.heap.paused.Load, nil)
+	c := startServerWith(t, Config{Env: env, Shared: h.sh, Indexer: noIndexerHeap, Worker: func(CheckRequest) (CheckResult, error) { return CheckResult{}, nil }})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("initialized", map[string]any{})
+	h.sh.rootMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			h.sh.rootMu.Unlock()
+		}
+	}()
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": gateA}})
+	time.Sleep(time.Second) // the diagnosis waits for the roots
+	if !h.set(true) {
+		t.Fatal("the daemon did not pause")
+	}
+	h.sh.rootMu.Unlock()
+	locked = false
+	time.Sleep(time.Second)
+	for _, g := range rec.startedInPause(func(goRun) bool { return true }) {
+		t.Errorf("paused: %v started", g)
+	}
+}
+
+// TestHeapPauseConfigWorker: a session whose Config names RunCheck as its
+// worker gets the pause gate too. The pause comes as the worker starts:
+// its check starts no go command.
+func TestHeapPauseConfigWorker(t *testing.T) {
+	env := testEnv(t) // no GOARCH: the worker's realm runs go env
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := writeTree(t, map[string]string{"go.mod": gateMod, "a/a.go": gateA, "b/b.go": gateB})
+	aFile := filepath.Join(dir, "a", "a.go")
+	h := newHeapCtl()
+	rec := recordGo(t, h.sh.heap.paused.Load, nil)
+	var once atomic.Bool
+	var pausedOK atomic.Bool
+	ran := make(chan error, 1)
+	worker := func(req CheckRequest) (CheckResult, error) {
+		if !once.CompareAndSwap(false, true) {
+			return CheckResult{}, nil
+		}
+		pausedOK.Store(h.set(true))
+		res, err := RunCheck(req)
+		ran <- err
+		return res, err
+	}
+	c := startServerWith(t, Config{Env: env, Shared: h.sh, Indexer: noIndexerHeap, Worker: worker})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("initialized", map[string]any{})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": gateA}})
+	select {
+	case err := <-ran:
+		if !errors.Is(err, errPaused) {
+			t.Errorf("the worker check in a pause: error %v, want errPaused", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no worker run in 30 s\n%s", goroutines())
+	}
+	if !pausedOK.Load() {
+		t.Fatal("the daemon did not pause")
+	}
+	for _, g := range rec.startedInPause(func(goRun) bool { return true }) {
+		t.Errorf("paused: %v started", g)
+	}
+}
