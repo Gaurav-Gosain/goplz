@@ -679,7 +679,10 @@ func (s *server) unimportedMembers(c *checked, file, name string) (string, []typ
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if r.listedPath(p) {
-				pkg, _ = r.load(meta.Dir, p, map[string]bool{})
+				ctx, refused := refusalScope(s.goCtx(false))
+				if pkg, _ = r.loadCtx(ctx, meta.Dir, p, map[string]bool{}); refused() {
+					pkg = nil
+				}
 			}
 		}()
 		if pkg != nil {

@@ -58,12 +58,18 @@ func (s *server) documentLinks(path string) (any, error) {
 		}
 		mods := modulesOf(filepath.Dir(path), gowork)
 		if s.goprivate == nil {
-			v := goEnvOf(s.cfg.Env, "GOPRIVATE")
-			s.goprivate = &v
+			// A go env that stops with the session is not kept.
+			if v, err := goEnvCtx(s.goCtx(false), s.cfg.Env, "GOPRIVATE"); err == nil {
+				s.goprivate = &v
+			}
+		}
+		goprivate := ""
+		if s.goprivate != nil {
+			goprivate = *s.goprivate
 		}
 		for _, imp := range af.Imports {
 			p, err := strconv.Unquote(imp.Path.Value)
-			if err != nil || p == "" || module.MatchPrefixPatterns(*s.goprivate, p) {
+			if err != nil || p == "" || module.MatchPrefixPatterns(goprivate, p) {
 				continue
 			}
 			a, b := tf.Offset(imp.Path.Pos()), tf.Offset(imp.Path.End())

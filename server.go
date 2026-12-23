@@ -2312,7 +2312,8 @@ func (s *server) position(c *checked, obj types.Object) (token.Position, bool) {
 
 func (s *server) goroot() string {
 	if s.gorootDir == "" {
-		s.gorootDir = goEnvOf(s.cfg.Env, "GOROOT")
+		// A go env that stops with the session is not kept.
+		s.gorootDir, _ = goEnvCtx(s.goCtx(false), s.cfg.Env, "GOROOT")
 	}
 	return s.gorootDir
 }

@@ -387,8 +387,11 @@ func (s *server) exportsAll(p, file string, sels map[string]bool) bool {
 	r := s.getRealm()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	pkg, err := r.load(meta.Dir, p, map[string]bool{})
-	if err != nil || pkg == nil {
+	// With the session's context: a go list under the realm lock stops
+	// with the session, and the lock goes.
+	ctx, refused := refusalScope(s.goCtx(false))
+	pkg, err := r.loadCtx(ctx, meta.Dir, p, map[string]bool{})
+	if err != nil || pkg == nil || refused() {
 		return false
 	}
 	for sel := range sels {
