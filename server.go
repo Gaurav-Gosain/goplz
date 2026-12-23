@@ -1363,8 +1363,9 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 	}
 	// Sessions that check the same files against the same realm share the
 	// result.
-	// ckey is the content alone; the log shows it, so that a check of the
-	// same content against a newer realm shows as one.
+	// ckey is the hash of the checked bodies alone (not the closed files or
+	// the deps); the log shows it next to the cache key, so that a check of
+	// the same bodies against a newer realm shows as one.
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00", key, strings.Join(meta.Files, "\x00"))
 	for _, f := range slices.Sorted(maps.Keys(bodies)) {
@@ -1496,8 +1497,8 @@ func (s *server) flyCheck(j *checkJob, bg bool, f *checkFlight) (kept *checked, 
 		return nil, errPaused
 	}
 	if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
-		s.cfg.Log("check %s (%d files) content %x realm %s for %s in %s: parse %v, go list %v, type check %v",
-			j.meta.ID, len(j.meta.Files), j.ckey[:6], j.r.id(), j.caller, filepath.Base(s.wsRoot), tm.parse, tm.list, tm.check)
+		s.cfg.Log("check %s (%d files) key %x bodies %x realm %s for %s in %s: parse %v, go list %v, type check %v",
+			j.meta.ID, len(j.meta.Files), []byte(j.skey)[:6], j.ckey[:6], j.r.id(), j.caller, filepath.Base(s.wsRoot), tm.parse, tm.list, tm.check)
 	}
 	c.key = j.key
 	// One slot per session and package: a check against a newer edit, or
