@@ -190,3 +190,15 @@ func TestOutWriterClose(t *testing.T) {
 		t.Fatalf("enqueue after Close: got %v", err)
 	}
 }
+
+// TestOutWriterReplaceAtLimit: a newer diagnostic that replaces a pending
+// one takes no new place in the queue. With the queue at its limit from
+// responses, the replacement does not end the session.
+func TestOutWriterReplaceAtLimit(t *testing.T) {
+	w, peer := stalledOut(t, 2, 0)
+	enqueueOut(t, w, outDiag("a", 1), outResponse(1), outResponse(2))
+	if err := w.Enqueue(outDiag("a", 2)); err != nil {
+		t.Fatalf("replace diagnostic a at the limit: got %v", err)
+	}
+	readOut(t, peer, outResponse(1), outResponse(2), outDiag("a", 2))
+}
