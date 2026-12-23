@@ -1276,6 +1276,8 @@ type checkJob struct {
 	r         *realm
 	bodies    map[string]bool
 	key, skey string
+	ckey      []byte // the hash of the content, without the realm (the log)
+	caller    string // what asked for the check (the log)
 	src       sourceFunc
 	c         *checked // a kept check: nothing to run
 	// docs are the open documents of the package at the plan, and their
@@ -1361,14 +1363,18 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 	}
 	// Sessions that check the same files against the same realm share the
 	// result.
+	// ckey is the content alone; the log shows it, so that a check of the
+	// same content against a newer realm shows as one.
 	h := sha256.New()
-	fmt.Fprintf(h, "%p\x00%s\x00%s\x00", r, key, strings.Join(meta.Files, "\x00"))
+	fmt.Fprintf(h, "%s\x00%s\x00", key, strings.Join(meta.Files, "\x00"))
 	for _, f := range slices.Sorted(maps.Keys(bodies)) {
 		text, _ := s.source(f)
 		fmt.Fprintf(h, "%d\x00", len(text))
 		h.Write(text)
 	}
-	j := &checkJob{meta: meta, r: r, bodies: bodies, key: key, skey: string(h.Sum(nil)), docs: s.docsOf(meta)}
+	ckey := h.Sum(nil)
+	sk := sha256.Sum256(fmt.Appendf(ckey[:len(ckey):len(ckey)], "\x00%p", r))
+	j := &checkJob{meta: meta, r: r, bodies: bodies, key: key, skey: string(sk[:]), ckey: ckey, caller: checkCaller(), docs: s.docsOf(meta)}
 	if c := s.cfg.Shared.check(j.skey); c != nil {
 		j.c = c
 		s.storeCheck(j, c)
@@ -1490,7 +1496,8 @@ func (s *server) flyCheck(j *checkJob, bg bool, f *checkFlight) (kept *checked, 
 		return nil, errPaused
 	}
 	if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
-		s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", j.meta.ID, len(j.meta.Files), tm.parse, tm.list, tm.check)
+		s.cfg.Log("check %s (%d files) content %x realm %s for %s in %s: parse %v, go list %v, type check %v",
+			j.meta.ID, len(j.meta.Files), j.ckey[:6], j.r.id(), j.caller, filepath.Base(s.wsRoot), tm.parse, tm.list, tm.check)
 	}
 	c.key = j.key
 	// One slot per session and package: a check against a newer edit, or
@@ -2488,4 +2495,37 @@ func (s *server) docOf(c *checked, obj types.Object, p token.Position) string {
 		return true
 	})
 	return doc
+}
+
+// checkCaller names the first function above the check machinery on the
+// stack: the handler or background path that asked for a check (the log).
+func checkCaller() string {
+	pc := make([]uintptr, 16)
+	n := runtime.Callers(2, pc)
+	frames := runtime.CallersFrames(pc[:n])
+	for {
+		f, more := frames.Next()
+		name := f.Function
+		if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		switch name {
+		case "planCheck", "checkedAt", "checkedFor", "checkJobFor", "func1", "func2", "func3":
+		default:
+			if name != "" {
+				return name
+			}
+		}
+		if !more {
+			return "?"
+		}
+	}
+}
+
+// id names the realm for the log: its address and when it was made.
+func (r *realm) id() string {
+	if r == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%p@%s", r, r.born.Format("15:04:05"))
 }
