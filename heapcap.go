@@ -130,6 +130,10 @@ func (s *server) noBackground() bool {
 	return s.ctx != nil && s.ctx.Err() != nil || s.cfg.Shared.heap.paused.Load()
 }
 
+// onIdleSkip, when set (tests), is called when a session finds itself
+// idle, before it records the skipped work.
+var onIdleSkip atomic.Pointer[func()]
+
 // goCtx is the context of the go commands of the session's work: for
 // background work (bg) none starts while the daemon is paused, whatever
 // path it takes (goCmd1 refuses it).

@@ -46,6 +46,8 @@ type Config struct {
 	// removeTemp, if set, removes the session's temp directory in place of
 	// os.RemoveAll (tests).
 	removeTemp func(string) error
+	// idleAfter, if set, replaces sessionIdle (tests).
+	idleAfter time.Duration
 }
 
 // Shared is what the sessions of one process share: realms of imported
