@@ -136,7 +136,18 @@ type listed struct {
 var onParsed atomic.Pointer[func(meta *pkgMeta)]
 
 func newRealm(env []string, overlay string) *realm {
-	return newRealmSizes(env, overlay, types.SizesFor("gc", goEnvOf(env, "GOARCH")))
+	r, _ := newRealmCtx(context.Background(), env, overlay)
+	return r
+}
+
+// newRealmCtx is newRealm for the work of ctx: errPaused when the go env
+// for its sizes is refused (goCmdCtx).
+func newRealmCtx(ctx context.Context, env []string, overlay string) (*realm, error) {
+	arch, err := goEnvCtx(ctx, env, "GOARCH")
+	if err != nil {
+		return nil, err
+	}
+	return newRealmSizes(env, overlay, types.SizesFor("gc", arch)), nil
 }
 
 func newRealmSizes(env []string, overlay string, sizes types.Sizes) *realm {
@@ -145,16 +156,26 @@ func newRealmSizes(env []string, overlay string, sizes types.Sizes) *realm {
 }
 
 func goEnvOf(env []string, k string) string {
+	v, _ := goEnvCtx(context.Background(), env, k)
+	return v
+}
+
+// goEnvCtx is goEnvOf for the work of ctx. Its only error is errPaused: a
+// failed go env gives "".
+func goEnvCtx(ctx context.Context, env []string, k string) (string, error) {
 	for i := len(env) - 1; i >= 0; i-- {
 		if v, ok := strings.CutPrefix(env[i], k+"="); ok && v != "" {
-			return v
+			return v, nil
 		}
 	}
-	out, err := goCmd(env, "", "env", k)
-	if err != nil {
-		return ""
+	out, err := goCmdCtx(ctx, env, "", "env", k)
+	if errors.Is(err, errPaused) {
+		return "", err
 	}
-	return strings.TrimSpace(string(out))
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // ensure lists the export data of paths and their dependencies.
@@ -339,6 +360,11 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 		}
 	}, FakeImportC: true, Sizes: r.sizes, IgnoreFuncBodies: true}
 	p, _ := conf.Check(path, fset, files, nil)
+	if refusedIn(ctx) {
+		// A listing that it needed was refused in a pause: its errors may
+		// be wrong. The realm keeps nothing of it.
+		return p, nil
+	}
 	if old := r.pkgs[path]; old != nil && old != p {
 		// Other export data mentioned it already; those objects stay.
 		return old, nil
@@ -479,6 +505,9 @@ type checked struct {
 	list   []*ast.File // the files in check order
 	sizes  types.Sizes
 	timing struct{ parse, list, check time.Duration }
+	// paused: a go command of the check was refused in a heap pause, so
+	// its errors may be wrong (checkCtx).
+	paused bool
 	realm  *realm // the realm it was checked against
 	// fileNames holds the names that the file scopes of slimmed files
 	// declare (see slim).
@@ -497,8 +526,16 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 }
 
 // checkCtx is check for the work of ctx: for background work no go
-// command starts in a pause (goCmdCtx).
+// command starts in a pause (goCmdCtx). When one was refused, c.paused is
+// set: the caller keeps and publishes nothing of c.
 func checkCtx(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
+	ctx, refused := refusalScope(ctx)
+	c := check1(ctx, r, meta, src, bodies, full)
+	c.paused = refused()
+	return c
+}
+
+func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
 	t0 := time.Now()
 	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
 		diags: map[string][]diag{}, text: map[string][]byte{}}

@@ -354,20 +354,24 @@ type graph struct {
 	byFile map[string][]string // file -> IDs of the variants that check it
 }
 
-// workspaceRoot returns the go.work or go.mod directory of dir.
-func workspaceRoot(env []string, dir string) string {
-	out, err := goCmd(env, dir, "env", "GOWORK", "GOMOD")
+// workspaceRootCtx returns the go.work or go.mod directory of dir. Its
+// only error is errPaused: the go env is refused for the work of ctx.
+func workspaceRootCtx(ctx context.Context, env []string, dir string) (string, error) {
+	out, err := goCmdCtx(ctx, env, dir, "env", "GOWORK", "GOMOD")
+	if errors.Is(err, errPaused) {
+		return "", err
+	}
 	if err != nil {
-		return dir
+		return dir, nil
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for _, l := range lines {
 		l = strings.TrimSpace(l)
 		if l != "" && l != "off" && l != os.DevNull {
-			return filepath.Dir(l)
+			return filepath.Dir(l), nil
 		}
 	}
-	return dir
+	return dir, nil
 }
 
 func loadGraph(env []string, root, overlay string) (*graph, error) {
@@ -384,7 +388,11 @@ func loadGraphCtx(ctx context.Context, env []string, root, overlay string) (*gra
 	patterns := []string{"./..."}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err == nil {
 		// ./... stops at nested modules: list every workspace module.
-		if mods, err := goCmdCtx(ctx, env, root, "list", "-m", "-f", "{{.Path}}"); err == nil {
+		mods, err := goCmdCtx(ctx, env, root, "list", "-m", "-f", "{{.Path}}")
+		if errors.Is(err, errPaused) {
+			return nil, err // not ./... at the workspace root after a quick resume
+		}
+		if err == nil {
 			patterns = nil
 			for _, m := range strings.Fields(string(mods)) {
 				patterns = append(patterns, m+"/...")

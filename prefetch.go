@@ -167,7 +167,7 @@ func (r *realm) checkNode(ctx context.Context, nodes []srcNode, i int, index map
 		}
 	}, FakeImportC: true, Sizes: r.sizes, IgnoreFuncBodies: true}
 	n.pkg, _ = conf.Check(n.path, r.fset, files, nil)
-	if n.nerr != 0 || len(files) != len(l.GoFiles) || n.key == "" {
+	if refusedIn(ctx) || n.nerr != 0 || len(files) != len(l.GoFiles) || n.key == "" {
 		return
 	}
 	if f := writeExportKey(n.key, r.fset, n.pkg); f != "" {

@@ -88,21 +88,53 @@ var goLists atomic.Int64
 // and refused is true for one that does not start in a heap pause.
 var onGoCmd atomic.Pointer[func(dir string, args []string, bg, refused bool)]
 
-// pauseKey marks the context of background work: its value reports whether
-// the daemon is paused (pauseCtx).
+// pauseKey marks the context of background work: its value is a pauseGate.
 type pauseKey struct{}
+
+// pauseGate is what goCmd1 reads from the context of background work.
+type pauseGate struct {
+	paused func() bool
+	// refused records a refused go command, for each scope (refusalScope)
+	// that the context is in.
+	refused []*atomic.Bool
+}
 
 // pauseCtx returns ctx for background work that must not start a go
 // command while paused reports true.
 func pauseCtx(ctx context.Context, paused func() bool) context.Context {
-	return context.WithValue(ctx, pauseKey{}, paused)
+	return context.WithValue(ctx, pauseKey{}, pauseGate{paused: paused})
+}
+
+// refusalScope returns ctx with a new scope of refusal records, and a
+// function that reports whether goCmd1 refused a go command in it. Work
+// that misses a listing in a pause can compute wrong results (an import
+// with no export data), so its caller keeps none of them. Foreground work
+// has no gate: nothing is refused.
+func refusalScope(ctx context.Context) (context.Context, func() bool) {
+	g, ok := ctx.Value(pauseKey{}).(pauseGate)
+	if !ok {
+		return ctx, func() bool { return false }
+	}
+	b := new(atomic.Bool)
+	g.refused = append(slices.Clip(g.refused), b)
+	return context.WithValue(ctx, pauseKey{}, g), b.Load
+}
+
+// refusedIn reports whether goCmd1 refused a go command in the innermost
+// refusal scope of ctx.
+func refusedIn(ctx context.Context) bool {
+	g, ok := ctx.Value(pauseKey{}).(pauseGate)
+	return ok && len(g.refused) > 0 && g.refused[len(g.refused)-1].Load()
 }
 
 // goCmd1 starts every go command of goplz: one for background work does not
 // start while the daemon is paused.
 func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
-	paused, bg := ctx.Value(pauseKey{}).(func() bool)
-	if bg && paused() {
+	g, bg := ctx.Value(pauseKey{}).(pauseGate)
+	if bg && g.paused() {
+		for _, b := range g.refused {
+			b.Store(true)
+		}
 		if f := onGoCmd.Load(); f != nil {
 			(*f)(dir, args, true, true)
 		}

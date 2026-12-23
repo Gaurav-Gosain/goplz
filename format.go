@@ -2,7 +2,9 @@ package goplz
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/build"
 	"go/format"
@@ -86,6 +88,13 @@ func (s *server) stdPackages() []string {
 // buildContext returns the build context of the session's environment, once
 // per environment (buildContextOf).
 func (s *server) buildContext() build.Context {
+	c, _ := s.buildContextCtx(context.Background())
+	return c
+}
+
+// buildContextCtx is buildContext for the work of ctx. A refused go env
+// (errPaused) is not cached.
+func (s *server) buildContextCtx(gctx context.Context) (build.Context, error) {
 	sh := s.cfg.Shared
 	k := envKey(s.cfg.Env)
 	// One go env at a time: a request during the one that initialize
@@ -96,27 +105,40 @@ func (s *server) buildContext() build.Context {
 	c, ok := sh.ctxs[k]
 	sh.mu.Unlock()
 	if ok {
-		return c
+		return c, nil
 	}
-	c = buildContextOf(s.cfg.Env)
+	c, err := buildContextCtxOf(gctx, s.cfg.Env)
+	if err != nil {
+		return c, err
+	}
 	sh.mu.Lock()
 	if sh.ctxs == nil {
 		sh.ctxs = map[string]build.Context{}
 	}
 	sh.ctxs[k] = c
 	sh.mu.Unlock()
-	return c
+	return c, nil
 }
 
 // buildContextOf returns the build context of the go command in env, from
 // one go env: its GOROOT, GOOS, GOARCH and cgo setting, and the release tags
 // of its Go version (not of the Go that built goplz).
 func buildContextOf(env []string) build.Context {
+	c, _ := buildContextCtxOf(context.Background(), env)
+	return c
+}
+
+// buildContextCtxOf is buildContextOf for the work of gctx. Its only error
+// is errPaused.
+func buildContextCtxOf(gctx context.Context, env []string) (build.Context, error) {
 	ctx := build.Default
-	out, err := goCmd(env, "", "env", "-json", "GOROOT", "GOOS", "GOARCH", "CGO_ENABLED", "GOVERSION")
+	out, err := goCmdCtx(gctx, env, "", "env", "-json", "GOROOT", "GOOS", "GOARCH", "CGO_ENABLED", "GOVERSION")
+	if errors.Is(err, errPaused) {
+		return ctx, err
+	}
 	var v struct{ GOROOT, GOOS, GOARCH, CGO_ENABLED, GOVERSION string }
 	if err != nil || json.Unmarshal(out, &v) != nil {
-		return ctx
+		return ctx, nil
 	}
 	ctx.GOROOT, ctx.GOOS, ctx.GOARCH = v.GOROOT, v.GOOS, v.GOARCH
 	ctx.CgoEnabled = v.CGO_ENABLED == "1"
@@ -136,7 +158,7 @@ func buildContextOf(env []string) build.Context {
 			}
 		}
 	}
-	return ctx
+	return ctx, nil
 }
 
 // stdList returns the packages of go list std for ctx: the directories

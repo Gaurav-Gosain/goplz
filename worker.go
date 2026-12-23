@@ -37,6 +37,10 @@ type CheckResult struct {
 // RunCheck type checks the package of req.File with every function body
 // and returns its diagnostics. It is what the worker process runs.
 func RunCheck(req CheckRequest) (CheckResult, error) {
+	ctx := req.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	env := req.Env
 	if env == nil {
 		env = os.Environ()
@@ -51,7 +55,10 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	var r *realm
 	metas := req.Pkgs
 	if req.Exports != nil {
-		r = newRealm(env, "")
+		var err error
+		if r, err = newRealmCtx(ctx, env, ""); err != nil {
+			return CheckResult{}, err
+		}
 		r.exports = req.Exports
 		r.src = src
 		r.fromSource = map[string]bool{}
@@ -75,9 +82,11 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		if err != nil {
 			return CheckResult{}, err
 		}
-		r = newRealm(env, ov)
+		if r, err = newRealmCtx(ctx, env, ov); err != nil {
+			return CheckResult{}, err
+		}
 		if len(metas) == 0 {
-			meta, err := pkgFor(env, req.File, ov)
+			meta, err := pkgForCtx(ctx, env, req.File, ov)
 			if err != nil {
 				return CheckResult{}, err
 			}
@@ -85,7 +94,7 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 	}
 	if len(metas) == 0 {
-		meta, err := pkgFor(env, req.File, "")
+		meta, err := pkgForCtx(ctx, env, req.File, "")
 		if err != nil {
 			return CheckResult{}, err
 		}
@@ -94,8 +103,11 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
 		r.mu.Lock()
-		c := check(r, meta, src, nil, true)
+		c := checkCtx(ctx, r, meta, src, nil, true)
 		r.mu.Unlock()
+		if c.paused {
+			return CheckResult{}, errPaused // its errors may be wrong
+		}
 		var ds []diag
 		for _, f := range meta.Files {
 			ds = append(ds, c.diags[f]...)

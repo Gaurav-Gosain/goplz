@@ -149,21 +149,31 @@ func (sh *Shared) checkBytes() int64 {
 
 // rootOf returns the workspace root of dir, cached.
 func (sh *Shared) rootOf(env []string, dir string) string {
+	r, _ := sh.rootOfCtx(context.Background(), env, dir)
+	return r
+}
+
+// rootOfCtx is rootOf for the work of ctx. A refused go env (errPaused) is
+// not cached.
+func (sh *Shared) rootOfCtx(ctx context.Context, env []string, dir string) (string, error) {
 	k := envKey(env) + "\x00" + dir
 	sh.rootMu.Lock()
 	r, ok := sh.roots[k]
 	sh.rootMu.Unlock()
 	if ok {
-		return r
+		return r, nil
 	}
-	r = workspaceRoot(env, dir)
+	r, err := workspaceRootCtx(ctx, env, dir)
+	if err != nil {
+		return "", err
+	}
 	sh.rootMu.Lock()
 	if sh.roots == nil {
 		sh.roots = map[string]string{}
 	}
 	sh.roots[k] = r
 	sh.rootMu.Unlock()
-	return r
+	return r, nil
 }
 
 func envKey(env []string) string {
@@ -515,7 +525,12 @@ func (s *server) handle(m *message) {
 		}, nil)
 		// The go env and the walk of GOROOT/src for completion, before the
 		// first completion asks; it waits for them only if they are not done.
-		go s.stdPackages()
+		go func() {
+			// Not in a heap pause: the first completion loads them.
+			if _, err := s.buildContextCtx(s.goCtx(true)); err == nil {
+				s.stdPackages()
+			}
+		}()
 	case "initialized", "$/cancelRequest", "workspace/didChangeConfiguration", "$/setTrace":
 	case "shutdown":
 		s.reply(m, nil, nil)
@@ -833,11 +848,21 @@ func (s *server) source(path string) ([]byte, bool) {
 // folder, or, with unsaved documents, a child of it that reads their
 // packages from source. Edits inside function bodies keep the child.
 func (s *server) getRealm() *realm {
-	base := s.baseRealm()
+	r, _ := s.getRealmCtx(context.Background())
+	return r
+}
+
+// getRealmCtx is getRealm for the work of ctx: errPaused when a go env for
+// a new shared realm is refused.
+func (s *server) getRealmCtx(ctx context.Context) (*realm, error) {
+	base, err := s.baseRealm(ctx)
+	if err != nil {
+		return nil, err
+	}
 	dirty := s.dirtyDocs()
 	if len(dirty) == 0 {
 		s.realm = base
-		return base
+		return base, nil
 	}
 	fromSource := map[string]bool{}
 	var parts []string
@@ -856,7 +881,7 @@ func (s *server) getRealm() *realm {
 	}
 	key := strings.Join(parts, "\x00")
 	if r := s.realm; r != nil && r.base == base && r.key == key && !r.isStale() {
-		return r
+		return r, nil
 	}
 	// The child loads packages under its own lock, also when the session
 	// lock is free (importer checks run beside new edits): it reads the
@@ -873,29 +898,34 @@ func (s *server) getRealm() *realm {
 		b, err := os.ReadFile(p)
 		return b, err == nil
 	}, key)
-	return s.realm
+	return s.realm, nil
 }
 
 // baseRealm returns the shared realm of the session's root folder and
 // environment: worktrees of a module have the same import paths but their
 // own export data.
-func (s *server) baseRealm() *realm {
+func (s *server) baseRealm(ctx context.Context) (*realm, error) {
 	sh := s.cfg.Shared
 	k := envKey(s.cfg.Env) + "\x00" + s.wsRoot
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	r := sh.realms[k]
 	if r == nil || r.isStale() {
-		r = newRealm(s.cfg.Env, "")
+		var err error
+		if r, err = newRealmCtx(ctx, s.cfg.Env, ""); err != nil {
+			return nil, err
+		}
 		if s.wsRoot != "" {
-			r.root = sh.rootOf(s.cfg.Env, s.wsRoot)
+			if r.root, err = sh.rootOfCtx(ctx, s.cfg.Env, s.wsRoot); err != nil {
+				return nil, err
+			}
 		}
 		s.seedRealm(r)
 		sh.realms[k] = r
 	}
 	r.used.Store(time.Now().UnixNano())
 	sh.trimRealms(k)
-	return r
+	return r, nil
 }
 
 // sharedRealmBytes bounds the export data that the shared realms read: each
@@ -1150,7 +1180,10 @@ func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 		}
 	}
 	key := meta.ID + "|" + strings.Join(slices.Sorted(maps.Keys(bodies)), ",")
-	r := s.getRealm()
+	r, err := s.getRealmCtx(s.goCtx(bg))
+	if err != nil {
+		return nil, err
+	}
 	// Entries of an older realm are not asked for again.
 	s.cache = slices.DeleteFunc(s.cache, func(e sessionCheck) bool { return e.realm != r })
 	for i, e := range s.cache {
@@ -1186,7 +1219,7 @@ func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 		c.realm = r
 		r.mu.Unlock()
 		end()
-		if bg && s.noBackground() {
+		if c.paused || bg && s.noBackground() {
 			// A pause came in the check: a listing it needed did not run,
 			// so its errors may be wrong. It is not kept.
 			return nil, errPaused
@@ -1389,7 +1422,12 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		return
 	}
 	s.workBusy[key] = &workRun{}
-	r := s.getRealm()
+	r, err := s.getRealmCtx(s.goCtx(true))
+	if err != nil {
+		delete(s.workBusy, key) // paused: the resync runs it again
+		s.mu.Unlock()
+		return
+	}
 	req := CheckRequest{File: file, Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: metas, Exports: map[string]listed{}}
 	if r.base != nil {
 		r.mu.Lock()
@@ -1439,6 +1477,10 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		}()
 		run := s.cfg.Worker
 		if run == nil {
+			// In this process the worker's go commands go through the
+			// pause gate. A worker process gets no pause signal: its
+			// memory is not the daemon's.
+			req.ctx = s.goCtx(true)
 			run = RunCheck
 		}
 		if s.noBackground() {
@@ -1607,7 +1649,11 @@ func (s *server) diagnoseImporters(path string) {
 			continue // open importers have their live check
 		}
 		gen := s.wgen[m.ID]
-		r := s.getRealm()
+		r, err := s.getRealmCtx(s.goCtx(true))
+		if err != nil {
+			s.mu.Unlock()
+			return
+		}
 		docs := map[string][]byte{}
 		for p, d := range s.docs {
 			docs[p] = d.text
@@ -1627,7 +1673,7 @@ func (s *server) diagnoseImporters(path string) {
 			return b, err == nil
 		}, nil, true)
 		r.mu.Unlock()
-		if s.noBackground() {
+		if c.paused || s.noBackground() {
 			return // a pause came in the check: its errors may be wrong
 		}
 		tm := c.timing
