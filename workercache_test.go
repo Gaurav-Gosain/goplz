@@ -541,3 +541,90 @@ func TestWorkerCachePartialAnalysis(t *testing.T) {
 		t.Errorf("after failed analyzers: no type check, want one")
 	}
 }
+
+// TestWorkerCacheBatchResolution: one batch checks a and b, two modules
+// that both replace example.com/q with ../q1. A lookup must resolve q as
+// the check did, from b: when b's replacement goes to ../q2, the check of
+// b runs again and gives the error of q2.
+func TestWorkerCacheBatchResolution(t *testing.T) {
+	env := append(testEnv(t), "GOWORK=off")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	checks := countChecks(t)
+	mod := func(name, q string) string {
+		return "module example.com/" + name + "\n\ngo 1.22\n\nrequire example.com/q v0.0.0\n\nreplace example.com/q => " + q + "\n"
+	}
+	dir := writeTree(t, map[string]string{
+		"a/go.mod":  mod("a", "../q1"),
+		"a/a.go":    "package a\n\nvar A = 1\n",
+		"b/go.mod":  mod("b", "../q1"),
+		"b/b.go":    "package b\n\nimport \"example.com/q\"\n\nvar X int = q.S\n",
+		"q1/go.mod": "module example.com/q\n\ngo 1.22\n",
+		"q1/q.go":   "package q\n\nvar S = 1\n",
+		"q2/go.mod": "module example.com/q\n\ngo 1.22\n",
+		"q2/q.go":   "package q\n\nvar S = \"s\"\n",
+	})
+	meta := func(name string) *pkgMeta {
+		d := filepath.Join(dir, name)
+		return &pkgMeta{ID: "example.com/" + name, Path: "example.com/" + name, Name: name, Dir: d,
+			Files: []string{filepath.Join(d, name+".go")}, Root: d, GoVersion: "go1.22"}
+	}
+	req := func() CheckRequest {
+		return CheckRequest{File: filepath.Join(dir, "a", "a.go"), Env: env, Overlays: map[string]string{},
+			Pkgs: []*pkgMeta{meta("a"), meta("b")}, Exports: map[string]listed{}}
+	}
+	res := hitThenMiss(t, checks, req(), func() {
+		if err := os.WriteFile(filepath.Join(dir, "b", "go.mod"), []byte(mod("b", "../q2")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}, req)
+	if !resultHas(res, "cannot use") {
+		t.Errorf("b with q2: %v, want the type error", res.Diags)
+	}
+}
+
+// TestWorkerCacheRestoredExport: the daemon names an export file of q with
+// no source directory, and the file is gone: p has an import error. With
+// the file back at the same path, the same request checks clean.
+func TestWorkerCacheRestoredExport(t *testing.T) {
+	env := testEnv(t)
+	dir, pFile, _, _ := workerFixture(t)
+	exps := t.TempDir()
+	exp := writeExportFile(t, exps, "example.com/m/q", "package q\n\nvar S = 1\n")
+	aside := exp + ".aside"
+	if err := os.Rename(exp, aside); err != nil {
+		t.Fatal(err)
+	}
+	req := CheckRequest{File: pFile, Env: env, Overlays: map[string]string{}, Pkgs: []*pkgMeta{pMeta(dir, pFile)},
+		Exports: map[string]listed{"example.com/m/q": {Export: exp, Name: "q"}}}
+	if res := serveCheck(t, req); len(res.Diags) == 0 {
+		t.Fatalf("with the export gone: no diagnostics, want an import error")
+	}
+	if err := os.Rename(aside, exp); err != nil {
+		t.Fatal(err)
+	}
+	if res := serveCheck(t, req); len(res.Diags) != 0 {
+		t.Errorf("with the export back: %v, want none", res.Diags)
+	}
+}
+
+// TestWorkerCacheEmptyLastGOARCH: an empty last GOARCH. The checker takes
+// its sizes from the last GOARCH that is set, so the two requests check
+// for amd64 and for 386.
+func TestWorkerCacheEmptyLastGOARCH(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	checks := countChecks(t)
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"p/p.go": "package p\n\nconst C = 1 << 40\n\nvar X int = C\n",
+	})
+	pFile := filepath.Join(dir, "p", "p.go")
+	req := func(arch string) CheckRequest {
+		e := append(env[:len(env):len(env)], "GOARCH="+arch, "GOARCH=")
+		return CheckRequest{File: pFile, Env: e, Overlays: map[string]string{}, Pkgs: []*pkgMeta{pMeta(dir, pFile)}, Exports: map[string]listed{}}
+	}
+	res := hitThenMiss(t, checks, req("amd64"), func() {}, func() CheckRequest { return req("386") })
+	if !resultHas(res, "overflows") {
+		t.Errorf("386 before an empty GOARCH: %v, want the overflow of int", res.Diags)
+	}
+}
