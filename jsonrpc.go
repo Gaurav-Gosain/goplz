@@ -70,6 +70,10 @@ func (r *reader) read() (*message, error) {
 }
 
 // writer writes framed messages; it is safe for concurrent use.
+// lspOut sends messages to the client: a writer, or an OutWriter that
+// queues them for its own goroutine.
+type lspOut interface{ write(any) error }
+
 type writer struct {
 	mu sync.Mutex
 	w  io.Writer

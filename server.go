@@ -15,6 +15,7 @@ import (
 	"go/types"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -211,7 +212,7 @@ type doc struct {
 
 type server struct {
 	cfg       Config
-	out       *writer
+	out       lspOut
 	workDone  atomic.Bool  // the client takes work done progress
 	snippets  atomic.Bool  // the client takes snippets in completions
 	lineFold  atomic.Bool  // the client folds whole lines only (lineFoldingOnly)
@@ -322,7 +323,15 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 			_ = rm(tmp)
 		}()
 	}()
-	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
+	var ow *OutWriter
+	var o lspOut = &writer{w: out}
+	if c, ok := out.(net.Conn); ok {
+		// A write to the client never blocks the session: one goroutine
+		// writes, each write with a deadline.
+		ow = NewOutWriter(c, 0, cfg.writeTimeout)
+		o = ow
+	}
+	s := &server{cfg: cfg, out: o, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
@@ -333,6 +342,20 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	defer cancel()
 	cfg.Shared.join(s)
 	defer cfg.Shared.leave(s)
+	if ow != nil {
+		// The writer closes first on every return: no output after the
+		// session ends.
+		defer ow.Close()
+		// A write that fails or times out ends the session at once, also
+		// while a request handler runs: its background work stops.
+		go func() {
+			select {
+			case <-ow.done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	msgs, errc := make(chan *message), make(chan error, 1)
 	go func() {
 		r := newReader(in)
@@ -346,6 +369,8 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 			case msgs <- m:
 			case <-s.end:
 				return
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
@@ -353,6 +378,8 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		select {
 		case <-s.end:
 			return errSessionEnded
+		case <-ctx.Done():
+			return errClientGone
 		case err := <-errc:
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -380,6 +407,10 @@ func (s *server) stopTimers() {
 		delete(s.timers, k)
 	}
 }
+
+// errClientGone is what Serve returns when a write to the client failed or
+// timed out.
+var errClientGone = errors.New("the client stopped reading: its session ends")
 
 // errSessionEnded is what Serve returns when a panic ended the session.
 var errSessionEnded = errors.New("the session ended after an internal error; the editor starts a new one")
