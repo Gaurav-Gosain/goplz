@@ -91,10 +91,13 @@ func (w *OutWriter) Enqueue(v any) error {
 	if w.closed {
 		return net.ErrClosed
 	}
+	replaced := false
 	if old := w.latest[key]; old != nil && !boundary {
 		w.remove(old)
+		replaced = true
 	}
-	if w.queue.Len() >= w.limit && !response {
+	// A replacement takes the place of the one it removes: no new place.
+	if w.queue.Len() >= w.limit && !response && !replaced {
 		// A client this far behind has stalled. A dropped message would
 		// leave stale state in the editor (an error that is gone, a
 		// progress that never ends), so the session ends instead.
