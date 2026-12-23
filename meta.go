@@ -83,6 +83,11 @@ var onList atomic.Pointer[func(dir string, args []string)]
 // goLists counts go list runs (tests).
 var goLists atomic.Int64
 
+// onGoCmd, when set (tests), is called before each go command starts, with
+// its directory and arguments; bg is true for background work (pauseCtx),
+// and refused is true for one that does not start in a heap pause.
+var onGoCmd atomic.Pointer[func(dir string, args []string, bg, refused bool)]
+
 // pauseKey marks the context of background work: its value reports whether
 // the daemon is paused (pauseCtx).
 type pauseKey struct{}
@@ -96,8 +101,15 @@ func pauseCtx(ctx context.Context, paused func() bool) context.Context {
 // goCmd1 starts every go command of goplz: one for background work does not
 // start while the daemon is paused.
 func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
-	if paused, ok := ctx.Value(pauseKey{}).(func() bool); ok && paused() {
+	paused, bg := ctx.Value(pauseKey{}).(func() bool)
+	if bg && paused() {
+		if f := onGoCmd.Load(); f != nil {
+			(*f)(dir, args, true, true)
+		}
 		return nil, errPaused
+	}
+	if f := onGoCmd.Load(); f != nil {
+		(*f)(dir, args, bg, false)
 	}
 	if len(args) > 0 && args[0] == "list" {
 		goLists.Add(1)

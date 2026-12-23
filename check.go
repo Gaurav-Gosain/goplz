@@ -131,6 +131,10 @@ type listed struct {
 	Error     string
 }
 
+// onParsed, when set (tests), is called when a check has parsed the files
+// of meta, before it lists their imports.
+var onParsed atomic.Pointer[func(meta *pkgMeta)]
+
 func newRealm(env []string, overlay string) *realm {
 	return newRealmSizes(env, overlay, types.SizesFor("gc", goEnvOf(env, "GOARCH")))
 }
@@ -542,8 +546,11 @@ func checkCtx(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodi
 	slices.Sort(imports)
 	tParse := time.Now()
 	imports = slices.Compact(imports)
+	if f := onParsed.Load(); f != nil {
+		(*f)(meta)
+	}
 	r.ensureUnlocked(ctx, meta.Dir, imports)
-	r.prefetch(ctx, imports)
+	r.prefetchCtx(ctx, imports)
 	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},

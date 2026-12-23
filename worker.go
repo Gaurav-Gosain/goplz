@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,9 @@ type CheckRequest struct {
 	// documents, which it reads from source instead of export data.
 	Exports map[string]listed
 	Source  []string
+	// ctx is the context of the go commands of a check in this process
+	// (pauseCtx); nil is foreground work. A worker process never gets it.
+	ctx context.Context
 }
 
 // CheckResult is the diagnostics of every file of the package.

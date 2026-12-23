@@ -33,7 +33,12 @@ var prefetchWorkers = min(runtime.GOMAXPROCS(0), 4)
 // have no export data and no export cache entry, and writes their export
 // data to the cache. Without it the realm checks them one by one, under
 // its lock, as the type check imports them. The caller holds r.mu.
-func (r *realm) prefetch(ctx context.Context, paths []string) {
+func (r *realm) prefetch(paths []string) {
+	r.prefetchCtx(context.Background(), paths)
+}
+
+// prefetchCtx is prefetch for the work of ctx (goCmdCtx).
+func (r *realm) prefetchCtx(ctx context.Context, paths []string) {
 	if r.base != nil || r.overlay != "" || r.src != nil {
 		return
 	}

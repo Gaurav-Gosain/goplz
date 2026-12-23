@@ -12,10 +12,9 @@ import (
 
 // TestHeapPauseGoWork: a background graph load of a go.work workspace
 // runs two go lists (the modules, then the packages). A pause that comes
-// while the first runs stops the second. After the resume a graph load
-// runs whole.
+// while the first runs stops the second, and no graph is kept. After the
+// resume a graph load runs whole: it has the packages of both modules.
 func TestHeapPauseGoWork(t *testing.T) {
-	env := testEnv(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	const aSrc = "package a\n\nvar _ = p\n"
 	dir := writeTree(t, map[string]string{
@@ -25,6 +24,7 @@ func TestHeapPauseGoWork(t *testing.T) {
 		"m2/go.mod": "module example.com/m2\n\ngo 1.22\n",
 		"m2/p/p.go": "package p\n\nfunc P() int { return 1 }\n",
 	})
+	env := append(testEnv(t), "GOWORK="+filepath.Join(dir, "go.work"))
 	aFile := filepath.Join(dir, "m1", "a", "a.go")
 	shared := NewShared()
 	var heap atomic.Uint64
@@ -43,12 +43,12 @@ func TestHeapPauseGoWork(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var inPause [][]string
-	var pausedOK atomic.Bool
-	hook := func(d string, args []string) {
-		if !strings.HasPrefix(d, dir) {
-			return // another test's command
+	var pausedOK, once atomic.Bool
+	hook := func(d string, args []string, bg, refused bool) {
+		if refused {
+			return
 		}
-		if slices.Contains(args, "-m") {
+		if strings.HasPrefix(d, dir) && slices.Contains(args, "-m") && once.CompareAndSwap(false, true) {
 			// The pause comes while the module listing runs.
 			heap.Store(3 << 30)
 			pausedOK.Store(waitPaused(true))
@@ -60,19 +60,25 @@ func TestHeapPauseGoWork(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	old := onList.Swap(&hook)
-	t.Cleanup(func() { onList.Store(old) })
+	old := onGoCmd.Swap(&hook)
+	t.Cleanup(func() { onGoCmd.Store(old) })
 	refreshing := func() bool {
 		si := shared.idx
 		si.mu.Lock()
 		defer si.mu.Unlock()
 		return len(si.refresh) > 0
 	}
-	graphs := func() int {
+	graphs := func() (n int, m1, m2 bool) {
 		si := shared.idx
 		si.mu.Lock()
 		defer si.mu.Unlock()
-		return len(si.graphs)
+		for _, e := range si.graphs {
+			for id := range e.g.pkgs {
+				m1 = m1 || id == "example.com/m1/a"
+				m2 = m2 || id == "example.com/m2/p"
+			}
+		}
+		return len(si.graphs), m1, m2
 	}
 	waitRefresh := func(what string) {
 		deadline := time.Now().Add(time.Minute)
@@ -103,8 +109,10 @@ func TestHeapPauseGoWork(t *testing.T) {
 	for _, args := range got {
 		t.Errorf("paused: go %s started", strings.Join(args, " "))
 	}
+	if n, _, _ := graphs(); n != 0 {
+		t.Errorf("paused: %d workspace graphs kept", n)
+	}
 
-	onList.Store(old)
 	heap.Store(64 << 20)
 	if !waitPaused(false) {
 		t.Fatal("the daemon did not resume")
@@ -112,8 +120,8 @@ func TestHeapPauseGoWork(t *testing.T) {
 	complete()
 	time.Sleep(100 * time.Millisecond)
 	waitRefresh("resumed")
-	if graphs() == 0 {
-		t.Error("resumed: no workspace graph after the refresh")
+	if n, m1, m2 := graphs(); n == 0 || !m1 || !m2 {
+		t.Errorf("resumed: %d graphs; example.com/m1/a in one: %v, example.com/m2/p in one: %v", n, m1, m2)
 	}
 }
 
