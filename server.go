@@ -1268,6 +1268,10 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 	return j, nil
 }
 
+// onPlanned, when set (tests), is called when a diagnosis has planned
+// its check of path and let the session lock go.
+var onPlanned atomic.Pointer[func(path string)]
+
 // runCheck runs a planned check. It needs no session lock. A background
 // check (bg) returns errPaused when the daemon paused while it waited for
 // the realm.
@@ -1462,6 +1466,9 @@ func (s *server) diagnose(path string, withWorker bool) {
 	s.pgen[meta.ID]++
 	gen := s.pgen[meta.ID]
 	s.mu.Unlock()
+	if f := onPlanned.Load(); f != nil {
+		(*f)(path)
+	}
 	// The check runs in its share of the daemon, without the session lock.
 	var live *checked
 	if job != nil {
