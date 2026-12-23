@@ -23,8 +23,8 @@ import (
 // kept state and the shared realm of now was made after that event and
 // after the last change of the file (its change time, which no tool can
 // set back): only then did the realm read the file as it is. An event for
-// a file that is gone, is not a regular one, has no change time or is too
-// large to hash always acts. The decision and the drops happen
+// a file that is gone, is a symbolic link, is not a regular one, has no
+// change time or is too large to hash always acts. The decision and the drops happen
 // under one lock: a later event of the same change returns only once the
 // first one has dropped the realm and the graphs.
 
@@ -50,6 +50,11 @@ type watchState struct {
 // watchStampOf reads the stamp of the file at path. It opens only a regular
 // file, without blocking, and reads at most maxWatchHash bytes of it.
 func watchStampOf(path string) watchStamp {
+	if li, err := os.Lstat(path); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		// A link: the stamp of its target tells nothing of where the link
+		// went in between (back to a target of an earlier event).
+		return watchStamp{other: true}
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		// Gone, or not readable: no change time tells whether a realm of
