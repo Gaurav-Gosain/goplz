@@ -1076,6 +1076,12 @@ func (s *server) overlayFile() string {
 }
 
 func (s *server) metaFor(path string) (*pkgMeta, error) {
+	return s.metaAt(path, false)
+}
+
+// metaAt is metaFor; for background work (bg) it returns errPaused in
+// place of a go list while the daemon is paused.
+func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
 	if m := s.metas[path]; m != nil {
 		return m, nil
 	}
@@ -1098,6 +1104,9 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 		}
 		if !inModule(s.cfg.Env, dirOf(path)) {
 			return nil, errNoModule
+		}
+		if bg && s.noBackground() {
+			return nil, errPaused
 		}
 		if m, err = pkgFor(s.cfg.Env, path, ov); err != nil {
 			return nil, err
@@ -1127,7 +1136,7 @@ func (s *server) checkedFor(path string) (*checked, error) {
 // errPaused when the daemon paused while it ran go list or waited for the
 // realm.
 func (s *server) checkedAt(path string, bg bool) (*checked, error) {
-	meta, err := s.metaFor(path)
+	meta, err := s.metaAt(path, bg)
 	if err != nil {
 		return nil, err
 	}
@@ -1284,7 +1293,11 @@ func (s *server) diagnose(path string, withWorker bool) {
 		s.mu.Unlock()
 		return
 	}
-	meta, err := s.metaFor(path)
+	meta, err := s.metaAt(path, true)
+	if errors.Is(err, errPaused) {
+		s.mu.Unlock()
+		return
+	}
 	if errors.Is(err, errNoModule) {
 		// One diagnostic that says why, and no go list per edit.
 		var text []byte
@@ -1494,7 +1507,7 @@ func (s *server) diagnoseImporters(path string) {
 		s.mu.Unlock()
 		return
 	}
-	meta, err := s.metaFor(path)
+	meta, err := s.metaAt(path, true)
 	var names []string
 	if d := s.docs[path]; d != nil {
 		names, d.changed = d.changed, nil
@@ -1507,7 +1520,10 @@ func (s *server) diagnoseImporters(path string) {
 	if err != nil {
 		return
 	}
-	g, err := s.graphAt(root, "", nil)
+	g, err := s.graphAtBg(root, "", nil, true)
+	if errors.Is(err, errPaused) {
+		return
+	}
 	if err != nil {
 		s.cfg.Log("importers of %s: %v", path, err)
 		return

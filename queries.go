@@ -3,6 +3,7 @@ package goplz
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -113,7 +114,7 @@ func (s *server) peekGraph(path string) *graph {
 		si.mu.Unlock()
 		return e.g
 	}
-	busy := si.refresh[k]
+	busy := si.refresh[k] || s.noBackground() // no refresh in a heap pause
 	if !busy {
 		if si.refresh == nil {
 			si.refresh = map[string]bool{}
@@ -127,12 +128,14 @@ func (s *server) peekGraph(path string) *graph {
 	overlay, dirty := s.overlayFile(), s.dirtyDocs()
 	saves.Go(func() { // it writes the manifest: saves owns it
 		defer s.guard("graph refresh of " + root)
-		if _, err := s.graphAt(root, overlay, dirty); err != nil {
+		defer func() {
+			si.mu.Lock()
+			delete(si.refresh, k)
+			si.mu.Unlock()
+		}()
+		if _, err := s.graphAtBg(root, overlay, dirty, true); err != nil && !errors.Is(err, errPaused) {
 			s.cfg.Log("graph of %s: %v", root, err)
 		}
-		si.mu.Lock()
-		delete(si.refresh, k)
-		si.mu.Unlock()
 	})
 	return nil
 }
@@ -141,6 +144,12 @@ func (s *server) peekGraph(path string) *graph {
 // manifest, or from go list (with overlay, the unsaved documents). It uses
 // no session state, so callers may run it without the session lock.
 func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph, error) {
+	return s.graphAtBg(root, overlay, dirty, false)
+}
+
+// graphAtBg is graphAt; for background work (bg) it returns errPaused in
+// place of a go list while the daemon is paused.
+func (s *server) graphAtBg(root, overlay string, dirty map[string][]byte, bg bool) (*graph, error) {
 	si := s.index()
 	k := root + "\x00" + envKey(s.cfg.Env)
 	si.mu.Lock()
@@ -153,6 +162,9 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 	si.mu.Unlock()
 	if g := s.cheapGraph(root, dirty); g != nil {
 		return g, nil
+	}
+	if bg && s.noBackground() {
+		return nil, errPaused
 	}
 	env := envKey(s.cfg.Env)
 	g, err := loadGraph(s.cfg.Env, root, overlay)
