@@ -100,6 +100,13 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 		metas = []*pkgMeta{meta}
 	}
+	// The same inputs: the kept result, with no type check.
+	key, keyed := checkInputKey(ctx, r, env, metas, src)
+	if keyed {
+		if res, ok := loadCheckResult(key); ok {
+			return res, nil
+		}
+	}
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
 		c := r.checkLocked(ctx, meta, src, true)
@@ -121,6 +128,12 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 			ds[i].Pkg = meta.ID
 		}
 		res.Diags = append(res.Diags, ds...)
+	}
+	// Kept only if no input changed while the check read it.
+	if keyed {
+		if again, ok := checkInputKey(ctx, r, env, metas, src); ok && again == key {
+			keepCheckResult(key, res)
+		}
 	}
 	return res, nil
 }
