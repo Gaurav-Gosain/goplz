@@ -1233,8 +1233,14 @@ func (s *server) docsOf(meta *pkgMeta) map[string]docAt {
 // that the planned check read, also for a check found kept: it matched
 // the texts of the plan. The caller holds s.mu.
 func (j *checkJob) current(s *server) bool {
-	for _, f := range j.meta.Files {
-		d, at := s.docs[f], j.docs[f]
+	return s.docsSame(j.meta, j.docs)
+}
+
+// docsSame reports whether the open documents of meta's files are docs
+// (docsOf): none opened, closed or edited since. The caller holds s.mu.
+func (s *server) docsSame(meta *pkgMeta, docs map[string]docAt) bool {
+	for _, f := range meta.Files {
+		d, at := s.docs[f], docs[f]
 		if d != at.d || d != nil && d.version != at.ver {
 			return false
 		}
@@ -1508,6 +1514,7 @@ func (s *server) diagnose(path string, withWorker bool) {
 	}
 	s.pgen[meta.ID]++
 	gen := s.pgen[meta.ID]
+	planned := s.docsOf(meta) // with no open file too: a reopen makes it old
 	s.mu.Unlock()
 	if f := onPlanned.Load(); f != nil {
 		(*f)(path)
@@ -1523,7 +1530,7 @@ func (s *server) diagnose(path string, withWorker bool) {
 	s.mu.Lock()
 	// Else a later diagnose publishes: one that a later plan started, or
 	// the one of the edit that made the check old.
-	if s.pgen[meta.ID] == gen && !s.noBackground() && (job == nil || job.current(s)) {
+	if s.pgen[meta.ID] == gen && !s.noBackground() && s.docsSame(meta, planned) {
 		if job != nil && job.c == nil {
 			s.storeCheck(job, live)
 		}
