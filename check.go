@@ -79,6 +79,10 @@ type realm struct {
 	// cached holds the listings that got an export cache entry since the
 	// last flush to listed.
 	cached map[string]listed
+	// rec, when set, records what the checks of the realm read: the
+	// listing of each package they load, and how they load it (the worker
+	// cache, checkcache.go).
+	rec *inputRec
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
@@ -369,6 +373,12 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 	}
 	r.ensureCtx(ctx, dir, []string{path})
 	l := r.exports[path]
+	if r.rec != nil {
+		r.rec.put("l\x00"+path, listingDigest(l))
+		if r.base != nil {
+			r.rec.fail() // a base realm's packages are not recorded
+		}
+	}
 	if r.base != nil && !r.reaches(path) {
 		// The unsaved documents cannot change it: the base realm's package.
 		p, err := func() (*types.Package, error) {
@@ -398,12 +408,18 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 		if msg == "" {
 			msg = "no export data"
 		}
+		if r.rec != nil {
+			r.rec.put("e\x00"+path, "")
+		}
 		return nil, fmt.Errorf("%s", msg)
 	}
 	// No export data (not listed with -export, not in the export cache, or
 	// the package does not compile): its declarations from source, without
 	// function bodies.
 	r.countSource(1, true)
+	if r.rec != nil {
+		r.rec.put("s\x00"+path, "")
+	}
 	sources[path] = true
 	fset := r.fset // positions of its objects resolve through the realm
 	var files []*ast.File
@@ -412,6 +428,8 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 		if r.src != nil {
 			if text, ok := r.src(filepath.Join(l.Dir, f)); ok {
 				src = text
+			} else if r.rec != nil {
+				continue // the record says missing: the parser reads nothing else
 			}
 		}
 		af, _ := parser.ParseFile(fset, filepath.Join(l.Dir, f), src, parser.SkipObjectResolution)
@@ -512,15 +530,28 @@ func (r *realm) readExport(path, file string) (*types.Package, error) {
 		return nil, err
 	}
 	defer f.Close()
+	var in io.Reader = f
+	var sum string
+	if r.rec != nil {
+		// The bytes that the record names are the bytes read.
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return nil, err
+		}
+		in, sum = bytes.NewReader(b), digest(b)
+	}
 	// go list -export before Go 1.28 writes export data inside an archive,
 	// which only NewReader unwraps.
-	rd, err := exportReader(f)
+	rd, err := exportReader(in)
 	if err != nil {
 		return nil, err
 	}
 	p, err := gcexportdata.Read(rd, r.fset, r.pkgs, path)
 	if err != nil {
 		return nil, err
+	}
+	if r.rec != nil {
+		r.rec.put("x\x00"+path, sum)
 	}
 	if fi, err := f.Stat(); err == nil {
 		r.exportBytes.Add(fi.Size())
@@ -596,6 +627,10 @@ type checked struct {
 	// fileNames holds the names that the file scopes of slimmed files
 	// declare (see slim).
 	fileNames map[string]bool
+	// readFile, when set, is the reader of the analyzers (the worker's
+	// snapshot); analysisFailed is set when an analyzer failed.
+	readFile       func(string) ([]byte, error)
+	analysisFailed bool
 }
 
 // source returns the text of a file: the open document or the file on disk.

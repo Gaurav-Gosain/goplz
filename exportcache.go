@@ -174,7 +174,7 @@ func writeExportKey(k string, fset *token.FileSet, p *types.Package) string {
 
 // exportReader returns a reader of the export data in f: the archive of
 // go list -export, or a file that writeExport wrote.
-func exportReader(f *os.File) (io.Reader, error) {
+func exportReader(f io.Reader) (io.Reader, error) {
 	br := bufio.NewReader(f)
 	head, _ := br.Peek(8)
 	if bytes.HasPrefix(head, []byte("!<arch>")) || bytes.HasPrefix(head, []byte("go objec")) {

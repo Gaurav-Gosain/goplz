@@ -80,6 +80,10 @@ func analyze(c *checked) []diag {
 	}
 	results := map[*analysis.Analyzer]any{}
 	facts := map[*analysis.Analyzer]*factStore{}
+	readFile := os.ReadFile
+	if c.readFile != nil {
+		readFile = c.readFile
+	}
 	var out []diag
 	var run func(a *analysis.Analyzer) any
 	running := map[*analysis.Analyzer]bool{}
@@ -94,6 +98,7 @@ func analyze(c *checked) []diag {
 		defer func() {
 			if e := recover(); e != nil {
 				res = nil // an analyzer that panics reports nothing
+				c.analysisFailed = true
 			}
 			results[a] = res
 		}()
@@ -118,7 +123,7 @@ func analyze(c *checked) []diag {
 			TypesInfo:  c.info,
 			TypesSizes: c.sizes,
 			ResultOf:   resultOf,
-			ReadFile:   os.ReadFile,
+			ReadFile:   readFile,
 			Report: func(d analysis.Diagnostic) {
 				if a.Name == "" {
 					return
@@ -170,6 +175,7 @@ func analyze(c *checked) []diag {
 		}
 		r, err := a.Run(pass)
 		if err != nil {
+			c.analysisFailed = true
 			return nil
 		}
 		if r == nil && a.ResultType != nil {

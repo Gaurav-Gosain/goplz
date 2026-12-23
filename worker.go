@@ -48,13 +48,10 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	src := func(path string) ([]byte, bool) {
-		if t, ok := req.Overlays[path]; ok {
-			return []byte(t), true
-		}
-		b, err := workerReadFile(path)
-		return b, err == nil
-	}
+	// One snapshot of the files for the whole check: the check, its
+	// analyzers and the record of its inputs see the same bytes.
+	snap := newSnapshot(req.Overlays)
+	src := snap.read
 	var r *realm
 	metas := req.Pkgs
 	if req.Exports != nil {
@@ -103,12 +100,20 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 		metas = []*pkgMeta{meta}
 	}
-	// The same inputs: the kept result, with no type check.
-	key, keyed := checkInputKey(ctx, r, env, metas, src)
+	// The same inputs: the kept result, with no type check. Only a check
+	// with a listing from the daemon is kept: without one the realm reads
+	// unsaved documents through a go command overlay, past the snapshot.
+	keyed := req.Exports != nil
+	var key string
 	if keyed {
-		if res, ok := loadCheckResult(key); ok {
+		key, keyed = checkPreKey(ctx, env, metas, req.Source)
+	}
+	if keyed {
+		if res, ok := lookupCheck(ctx, r, snap, metas[0].Dir, key); ok {
 			return res, nil
 		}
+		r.rec = &inputRec{in: map[string]string{}}
+		snap.rec = r.rec
 	}
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
@@ -122,7 +127,11 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 		if len(ds) == 0 {
 			// Analyzers run on packages that type check, as gopls's do.
+			c.readFile = snap.readFile
 			ds = append(ds, analyze(c)...)
+			if c.analysisFailed && r.rec != nil {
+				r.rec.fail()
+			}
 		}
 		if meta.Error != "" && len(ds) == 0 && len(meta.Files) > 0 {
 			ds = append(ds, diag{File: meta.Files[0], Msg: meta.Error, Source: "go list"})
@@ -132,11 +141,10 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		}
 		res.Diags = append(res.Diags, ds...)
 	}
-	// Kept only if no input changed while the check read it.
-	if keyed {
-		if again, ok := checkInputKey(ctx, r, env, metas, src); ok && again == key {
-			keepCheckResult(key, res)
-		}
+	// Kept only when every input was read whole and stayed the same in
+	// the check.
+	if keyed && !r.rec.incomplete {
+		keepCheckEntry(key, r.rec.in, res)
 	}
 	return res, nil
 }
