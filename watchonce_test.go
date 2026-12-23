@@ -258,3 +258,68 @@ func TestWatchGraphOnce(t *testing.T) {
 		t.Errorf("with the build tag back: hover %q, want no Z", h)
 	}
 }
+
+// TestWatchSymlinkGraph: b/c.go is a link to one of two files outside the
+// package; one has a build tag that drops it. Late events of a change of
+// the link find the target with the state and change time of an earlier
+// event, while a graph of the other root read the other target. An event
+// for a link acts each time: the target's stamp tells nothing of the link.
+func TestWatchSymlinkGraph(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const bSrc = "package b\n\nvar Y = Z\n"
+	const cSrc = "package b\n\nvar Z = 1\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":        "module example.com/m\n\ngo 1.22\n",
+		"b/b.go":        bSrc,
+		"ext/plain.txt": cSrc,
+		"ext/tag.txt":   "//go:build ignore\n\n" + cSrc,
+	})
+	bFile, cFile := filepath.Join(dir, "b", "b.go"), filepath.Join(dir, "b", "c.go")
+	link := func(target string) {
+		time.Sleep(20 * time.Millisecond)
+		_ = os.Remove(cFile)
+		if err := os.Symlink(filepath.Join(dir, "ext", target), cFile); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	link("plain.txt")
+	shared := NewShared()
+	session := func(root string) *client {
+		c := startServerWith(t, Config{Env: env, Shared: shared, Worker: noWorker, Indexer: noIndexer})
+		c.call("initialize", map[string]any{"rootUri": pathURI(root), "capabilities": map[string]any{}})
+		c.notify("initialized", map[string]any{})
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "languageId": "go", "version": 1, "text": bSrc}})
+		return c
+	}
+	a, b := session(dir), session(filepath.Join(dir, "b"))
+	hover := func(c *client) string {
+		var h struct{ Contents struct{ Value string } }
+		_ = json.Unmarshal(c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}, "position": find(t, bSrc, "Z", 0, 0)}), &h)
+		return h.Contents.Value
+	}
+	event := func(c *client) {
+		c.notify("workspace/didChangeWatchedFiles", map[string]any{"changes": []any{map[string]any{"uri": pathURI(cFile), "type": 2}}})
+		// A request after the event: the session has handled the event.
+		c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}})
+	}
+	if h := hover(a); !strings.Contains(h, "var Z int") {
+		t.Fatalf("before the changes: hover %q", h)
+	}
+	// 1. The link goes to the tagged file; root a hears it.
+	link("tag.txt")
+	event(a)
+	// 2. The link goes back; the event comes late. Root b loads the graph
+	// of the module, with c.go in it.
+	link("plain.txt")
+	b.call("textDocument/references", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile)}, "position": find(t, bSrc, "Z", 0, 0), "context": map[string]any{"includeDeclaration": true}})
+	// 3. The link goes to the tagged file again. The late events of 2 and
+	// 3 reach root a.
+	link("tag.txt")
+	event(a)
+	event(a)
+	if h := hover(a); strings.Contains(h, "var Z") {
+		t.Errorf("with the link at the tagged file: hover %q, want no Z", h)
+	}
+}
