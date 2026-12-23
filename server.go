@@ -64,6 +64,8 @@ type Shared struct {
 	heapSource func() uint64 // the live heap (tests); nil: liveHeap
 	heapEvery  time.Duration // how often the heap is read (tests); 0: heapSampleEvery
 	heap       heapPause
+	bg         admission // the background checks in flight
+	workers    admission // the worker runs in flight
 }
 
 // NewShared returns an empty Shared.
@@ -229,6 +231,7 @@ type server struct {
 	cache      []sessionCheck               // most recent first
 	worker     map[string]map[string][]diag // package ID -> file -> diagnostics
 	wgen       map[string]int               // package ID -> generation of the worker run
+	pgen       map[string]int               // package ID -> generation of the live diagnostics
 	wdone      map[string]int               // package ID -> generation of the last worker result
 	shown      map[string]bool              // files with diagnostics published
 	timers     map[string]*time.Timer       // package ID -> pending diagnose
@@ -308,7 +311,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		}()
 	}()
 	s := &server{cfg: cfg, out: &writer{w: out}, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
-		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
+		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	defer s.stopTimers()
@@ -1169,8 +1172,43 @@ func (s *server) checkedFor(path string) (*checked, error) {
 
 // checkedAt is checkedFor; for a background check (bg) it returns
 // errPaused when the daemon paused while it ran go list or waited for the
-// realm.
+// realm. It holds the session lock throughout: background work plans
+// under it and checks without it (planCheck, runCheck, storeCheck).
 func (s *server) checkedAt(path string, bg bool) (*checked, error) {
+	j, err := s.planCheck(path, bg)
+	if err != nil || j.c != nil {
+		return j.cOrNil(), err
+	}
+	c, err := s.runCheck(j, bg)
+	if err != nil {
+		return nil, err
+	}
+	s.storeCheck(j, c)
+	return c, nil
+}
+
+// checkJob is a check of a package planned under the session lock: the
+// meta, the realm and the documents are those of the plan, so it runs
+// without the session lock and checks what its share was taken for.
+type checkJob struct {
+	meta      *pkgMeta
+	r         *realm
+	bodies    map[string]bool
+	key, skey string
+	src       sourceFunc
+	c         *checked // a kept check: nothing to run
+}
+
+func (j *checkJob) cOrNil() *checked {
+	if j == nil {
+		return nil
+	}
+	return j.c
+}
+
+// planCheck plans the check of the package of path with bodies in its open
+// files and in path, or finds it kept. The caller holds the session lock.
+func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 	meta, err := s.metaAt(path, bg)
 	if err != nil {
 		return nil, err
@@ -1195,7 +1233,7 @@ func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 		if e.key == key && e.meta == meta {
 			if c := s.cfg.Shared.check(e.skey); c != nil {
 				s.cache = slices.Insert(slices.Delete(s.cache, i, i+1), 0, e)
-				return c, nil
+				return &checkJob{meta: meta, c: c}, nil
 			}
 			s.cache = slices.Delete(s.cache, i, i+1)
 			break
@@ -1210,39 +1248,82 @@ func (s *server) checkedAt(path string, bg bool) (*checked, error) {
 		fmt.Fprintf(h, "%d\x00", len(text))
 		h.Write(text)
 	}
-	skey := string(h.Sum(nil))
-	c := s.cfg.Shared.check(skey)
-	if c == nil {
-		end := s.progress("Loading "+meta.Path, "go list and type check")
-		r.mu.Lock()
-		if bg && s.noBackground() {
-			r.mu.Unlock()
-			end()
-			return nil, errPaused
-		}
-		c = checkCtx(s.goCtx(bg), r, meta, s.source, bodies, false)
-		c.realm = r
-		r.mu.Unlock()
-		end()
-		if c.paused || bg && s.noBackground() {
-			// A pause came in the check: a listing it needed did not run,
-			// so its errors may be wrong. It is not kept.
-			return nil, errPaused
-		}
-		if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
-			s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", meta.ID, len(meta.Files), tm.parse, tm.list, tm.check)
-		}
-		c.key = key
-		// One slot per session and package: a check against a newer edit,
-		// or with another file open, replaces the older one. Other sessions
-		// still find it by skey while it stays.
-		s.cfg.Shared.keep(skey, fmt.Sprintf("%p\x00%s", s, meta.ID), c)
+	j := &checkJob{meta: meta, r: r, bodies: bodies, key: key, skey: string(h.Sum(nil))}
+	if c := s.cfg.Shared.check(j.skey); c != nil {
+		j.c = c
+		s.storeCheck(j, c)
+		return j, nil
 	}
-	s.cache = slices.Insert(s.cache, 0, sessionCheck{key, meta, r, skey})
+	snap := make(map[string][]byte, len(s.docs))
+	for p, d := range s.docs {
+		snap[p] = d.text
+	}
+	j.src = func(p string) ([]byte, bool) {
+		if t, ok := snap[p]; ok {
+			return t, true
+		}
+		b, err := os.ReadFile(p)
+		return b, err == nil
+	}
+	return j, nil
+}
+
+// runCheck runs a planned check. It needs no session lock. A background
+// check (bg) returns errPaused when the daemon paused while it waited for
+// the realm.
+func (s *server) runCheck(j *checkJob, bg bool) (*checked, error) {
+	end := s.progress("Loading "+j.meta.Path, "go list and type check")
+	defer end()
+	j.r.mu.Lock()
+	if bg && s.noBackground() {
+		j.r.mu.Unlock()
+		return nil, errPaused
+	}
+	c := checkCtx(s.goCtx(bg), j.r, j.meta, j.src, j.bodies, false)
+	c.realm = j.r
+	j.r.mu.Unlock()
+	if c.paused || bg && s.noBackground() {
+		// A pause came in the check: a listing it needed did not run, so
+		// its errors may be wrong. It is not kept.
+		return nil, errPaused
+	}
+	if tm := c.timing; tm.parse+tm.list+tm.check > 50*time.Millisecond {
+		s.cfg.Log("check %s (%d files): parse %v, go list %v, type check %v", j.meta.ID, len(j.meta.Files), tm.parse, tm.list, tm.check)
+	}
+	c.key = j.key
+	// One slot per session and package: a check against a newer edit, or
+	// with another file open, replaces the older one. Other sessions still
+	// find it by skey while it stays.
+	s.cfg.Shared.keep(j.skey, fmt.Sprintf("%p\x00%s", s, j.meta.ID), c)
+	return c, nil
+}
+
+// storeCheck records a check in the session's list of recent checks. The
+// caller holds the session lock.
+func (s *server) storeCheck(j *checkJob, c *checked) {
+	if j.r == nil {
+		return // found in the list
+	}
+	s.cache = slices.Insert(s.cache, 0, sessionCheck{j.key, j.meta, j.r, j.skey})
 	if len(s.cache) > maxChecked {
 		s.cache = s.cache[:maxChecked]
 	}
-	return c, nil
+}
+
+// runBg runs a planned background check in its share of the daemon. ok is
+// false when the session ended or the daemon paused before it ran. The
+// caller holds no session lock.
+func (s *server) runBg(j *checkJob) (*checked, bool) {
+	if j.c != nil {
+		return j.c, true
+	}
+	release, ok := s.cfg.Shared.admitBg(s.bgCtx(), checkWeight(j.meta))
+	if !ok {
+		return nil, false
+	}
+	defer release()
+	c, err := s.runCheck(j, true)
+	return c, err == nil
 }
 
 // schedule diagnoses the package of path after delay; withWorker also
@@ -1367,20 +1448,35 @@ func (s *server) diagnose(path string, withWorker bool) {
 		s.mu.Unlock()
 		return
 	}
-	var live *checked
+	var job *checkJob
 	if s.anyOpen(meta) {
-		if live, err = s.checkedAt(firstOpen(meta, s.docs), true); errors.Is(err, errPaused) {
+		if job, err = s.planCheck(firstOpen(meta, s.docs), true); errors.Is(err, errPaused) {
 			s.mu.Unlock()
 			return
 		}
 	}
-	s.publishPkg(meta, live)
-	if !withWorker {
-		s.mu.Unlock()
-		return
+	s.pgen[meta.ID]++
+	gen := s.pgen[meta.ID]
+	s.mu.Unlock()
+	// The check runs in its share of the daemon, without the session lock.
+	var live *checked
+	if job != nil {
+		var ok bool
+		if live, ok = s.runBg(job); !ok {
+			return
+		}
+	}
+	s.mu.Lock()
+	if s.pgen[meta.ID] == gen && !s.noBackground() { // else a later diagnose publishes
+		if job != nil && job.c == nil {
+			s.storeCheck(job, live)
+		}
+		s.publishPkg(meta, live)
 	}
 	s.mu.Unlock()
-	s.runWorker([]*pkgMeta{meta}, nil)
+	if withWorker {
+		s.runWorker([]*pkgMeta{meta}, nil)
+	}
 }
 
 // runWorker checks packages whole in a worker process and publishes the
@@ -1420,6 +1516,9 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 		// One run of these packages at a time; the requests made while it
 		// runs merge into one more run with the newest metas.
 		w.again, w.metas = true, metas
+		for _, m := range metas {
+			s.wgen[m.ID]++ // the run in flight is old: it publishes nothing
+		}
 		if then != nil {
 			w.then = append(w.then, then)
 		}
@@ -1480,25 +1579,17 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 				})
 			}
 		}()
-		// A check in this process (RunCheck, also when the Config names
-		// it) runs its go commands through the pause gate. A worker
-		// process gets no pause signal: its memory is not the daemon's.
-		req.ctx = s.goCtx(true)
-		run := s.cfg.Worker
-		if run == nil {
-			run = RunCheck
-		}
-		if s.noBackground() {
+		res, ok, err := s.workerRun(req)
+		if !ok {
 			return
 		}
-		res, err := run(req)
 		if err != nil {
 			s.cfg.Log("worker %s: %v", metas[0].ID, err)
 			return
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.noBackground() {
+			s.mu.Unlock()
 			return // the result and its live checks go: a resync makes them again
 		}
 		byPkg := map[string]map[string][]diag{}
@@ -1512,6 +1603,7 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 			}
 			byPkg[id][d.File] = append(byPkg[id][d.File], d)
 		}
+		var lives []liveJob
 		for _, m := range metas {
 			if s.wgen[m.ID] != gens[m.ID] {
 				continue // a later run is on its way
@@ -1525,19 +1617,79 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 				}
 			}
 			s.workerVer[m.ID] = wv
-			var live *checked
 			if s.anyOpen(m) {
-				if s.noBackground() {
+				j, err := s.planCheck(firstOpen(m, s.docs), true)
+				if errors.Is(err, errPaused) {
+					s.mu.Unlock()
 					return
 				}
-				var err error
-				if live, err = s.checkedAt(firstOpen(m, s.docs), true); errors.Is(err, errPaused) {
-					return
+				if err == nil {
+					s.pgen[m.ID]++
+					lives = append(lives, liveJob{m, j, s.pgen[m.ID]})
+					continue
 				}
 			}
-			s.publishPkg(m, live)
+			s.publishPkg(m, nil)
+		}
+		s.mu.Unlock()
+		// The live checks of the open packages run in their share of the
+		// daemon, without the session lock; each publishes unless a later
+		// run or diagnose made it old.
+		for _, l := range lives {
+			live, ok := s.runBg(l.job)
+			if !ok {
+				return
+			}
+			s.mu.Lock()
+			if s.pgen[l.m.ID] == l.gen && s.wgen[l.m.ID] == gens[l.m.ID] && !s.noBackground() {
+				if l.job.c == nil {
+					s.storeCheck(l.job, live)
+				}
+				s.publishPkg(l.m, live)
+			}
+			s.mu.Unlock()
 		}
 	}()
+}
+
+// liveJob is the live check of an open package after a worker run.
+type liveJob struct {
+	m   *pkgMeta
+	job *checkJob
+	gen int // pgen of the package at the plan
+}
+
+// workerRun runs req in a worker slot. ok is false when the session ended
+// or the daemon paused before it ran. The slot goes back on every return,
+// a panic of the worker included.
+func (s *server) workerRun(req CheckRequest) (res CheckResult, ok bool, err error) {
+	release, ok := s.cfg.Shared.admitWorker(s.bgCtx())
+	if !ok {
+		return res, false, nil
+	}
+	defer release()
+	if s.noBackground() {
+		return res, false, nil
+	}
+	// A check in this process (RunCheck, also when the Config names it)
+	// runs its go commands through the pause gate. A worker process gets
+	// no pause signal: its memory is not the daemon's.
+	req.ctx = s.goCtx(true)
+	run := s.cfg.Worker
+	if run == nil {
+		run = RunCheck
+	}
+	res, err = run(req)
+	return res, true, err
+}
+
+// bgCtx is the context of the session's background work: it ends with the
+// session.
+func (s *server) bgCtx() context.Context {
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 // workRun is a worker run in flight: again asks for one more run of metas
@@ -1664,22 +1816,32 @@ func (s *server) diagnoseImporters(path string) {
 			docs[p] = d.text
 		}
 		s.mu.Unlock()
-		t0 := time.Now()
-		r.mu.Lock()
-		if s.noBackground() {
-			r.mu.Unlock()
+		release, ok := s.cfg.Shared.admitBg(s.bgCtx(), checkWeight(m))
+		if !ok {
 			return
 		}
-		c := checkCtx(s.goCtx(true), r, m, func(p string) ([]byte, bool) {
-			if t, ok := docs[p]; ok {
-				return t, true
+		t0 := time.Now()
+		c, ok := func() (*checked, bool) {
+			defer release()
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if s.noBackground() {
+				return nil, false
 			}
-			b, err := os.ReadFile(p)
-			return b, err == nil
-		}, nil, true)
-		r.mu.Unlock()
-		if c.paused || s.noBackground() {
-			return // a pause came in the check: its errors may be wrong
+			c := checkCtx(s.goCtx(true), r, m, func(p string) ([]byte, bool) {
+				if t, ok := docs[p]; ok {
+					return t, true
+				}
+				b, err := os.ReadFile(p)
+				return b, err == nil
+			}, nil, true)
+			if c.paused {
+				return nil, false // a pause came in the check: its errors may be wrong
+			}
+			return c, true
+		}()
+		if !ok {
+			return
 		}
 		tm := c.timing
 		s.cfg.Log("importer %s in %v: parse %v, go list %v, type check %v, %d errors", m.ID, time.Since(t0), tm.parse, tm.list, tm.check, len(c.diags))
