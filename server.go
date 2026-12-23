@@ -223,24 +223,30 @@ type server struct {
 	runs sync.Map
 	// folders are the workspace folders of the session (initialize), real
 	// paths; the lens commands run inside them only.
-	folders    []string
-	endOnce    sync.Once
-	mu         sync.Mutex
-	docs       map[string]*doc
-	metas      map[string]*pkgMeta // by file
-	realm      *realm
-	tmp        string
-	cache      []sessionCheck               // most recent first
-	worker     map[string]map[string][]diag // package ID -> file -> diagnostics
-	wgen       map[string]int               // package ID -> generation of the worker run
-	pgen       map[string]int               // package ID -> generation of the live diagnostics
-	wdone      map[string]int               // package ID -> generation of the last worker result
-	shown      map[string]bool              // files with diagnostics published
-	timers     map[string]*time.Timer       // package ID -> pending diagnose
-	files      map[string]map[string]bool   // package ID -> its files (for publishing)
-	parsed     map[string]*ast.File         // declaration files parsed for hover (small cache)
-	srcPkgs    map[string]*srcPkg           // directory -> members read from source (completion)
-	dirImps    map[string]*dirImports       // directory -> imports of its files (completion)
+	folders []string
+	endOnce sync.Once
+	mu      sync.Mutex
+	docs    map[string]*doc
+	metas   map[string]*pkgMeta // by file
+	realm   *realm
+	tmp     string
+	cache   []sessionCheck               // most recent first
+	worker  map[string]map[string][]diag // package ID -> file -> diagnostics
+	wgen    map[string]int               // package ID -> generation of the worker run
+	pgen    map[string]int               // package ID -> generation of the live diagnostics
+	// lastAsk is when the client last asked (asked), in Unix ns;
+	// idleMissed: background work was skipped as idle since. idleMu
+	// orders the two (idleNow).
+	lastAsk    atomic.Int64
+	idleMu     sync.Mutex
+	idleMissed bool
+	wdone      map[string]int             // package ID -> generation of the last worker result
+	shown      map[string]bool            // files with diagnostics published
+	timers     map[string]*time.Timer     // package ID -> pending diagnose
+	files      map[string]map[string]bool // package ID -> its files (for publishing)
+	parsed     map[string]*ast.File       // declaration files parsed for hover (small cache)
+	srcPkgs    map[string]*srcPkg         // directory -> members read from source (completion)
+	dirImps    map[string]*dirImports     // directory -> imports of its files (completion)
 	pfset      *token.FileSet
 	gorootDir  string
 	roots      map[string]string         // file -> workspace root
@@ -316,6 +322,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
+	s.lastAsk.Store(time.Now().UnixNano())
 	defer s.stopTimers()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.ctx = ctx
@@ -437,6 +444,7 @@ func (s *server) handle(m *message) {
 			s.endSession()
 		}
 	}()
+	s.asked(m)
 	var p tdParams
 	_ = json.Unmarshal(m.Params, &p)
 	path := realPath(uriPath(p.TextDocument.URI))

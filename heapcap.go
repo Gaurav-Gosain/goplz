@@ -127,12 +127,69 @@ func (sh *Shared) heapStep(stop chan struct{}, live uint64) {
 // session ended or the daemon paused. Each background path asks it before
 // each expensive step and after each wait for a lock.
 func (s *server) noBackground() bool {
-	return s.ctx != nil && s.ctx.Err() != nil || s.cfg.Shared.heap.paused.Load()
+	if s.ctx != nil && s.ctx.Err() != nil || s.cfg.Shared.heap.paused.Load() {
+		return true
+	}
+	return s.idleNow()
 }
 
 // onIdleSkip, when set (tests), is called when a session finds itself
 // idle, before it records the skipped work.
 var onIdleSkip atomic.Pointer[func()]
+
+// idleNow reports whether the session is idle and then records the
+// skipped work, under idleMu: a request at the same time either ends the
+// idle time first or finds the record (asked).
+func (s *server) idleNow() bool {
+	s.idleMu.Lock()
+	defer s.idleMu.Unlock()
+	if !s.idle() {
+		return false
+	}
+	if f := onIdleSkip.Load(); f != nil {
+		(*f)()
+	}
+	s.idleMissed = true // the next request runs it again (asked)
+	return true
+}
+
+// sessionIdle is how long a session runs background work after the last
+// request of its client. Idle editors of a shared daemon (agents that
+// stopped) kept it at a full core for hours: each change on disk made
+// them check the packages of their open files again.
+const sessionIdle = 2 * time.Minute
+
+// idle reports whether the client of the session asked nothing for
+// sessionIdle.
+func (s *server) idle() bool {
+	after := s.cfg.idleAfter
+	if after <= 0 {
+		after = sessionIdle
+	}
+	last := s.lastAsk.Load()
+	return last != 0 && time.Since(time.Unix(0, last)) > after
+}
+
+// asked records a message that shows a client at work: a request, or an
+// edit of a document. Watch events do not count: other tools make them.
+// After an idle time that skipped work, the session reloads (resync).
+func (s *server) asked(m *message) {
+	switch {
+	case len(m.ID) != 0 && m.Method != "":
+	case m.Method == "textDocument/didOpen", m.Method == "textDocument/didChange",
+		m.Method == "textDocument/didSave", m.Method == "textDocument/didClose":
+	default:
+		return
+	}
+	s.idleMu.Lock()
+	s.lastAsk.Store(time.Now().UnixNano())
+	missed := s.idleMissed
+	s.idleMissed = false
+	s.idleMu.Unlock()
+	if missed && !s.noBackground() {
+		go s.resync()
+	}
+}
 
 // goCtx is the context of the go commands of the session's work: for
 // background work (bg) none starts while the daemon is paused, whatever
