@@ -1197,6 +1197,39 @@ type checkJob struct {
 	key, skey string
 	src       sourceFunc
 	c         *checked // a kept check: nothing to run
+	// docs are the open documents of the package at the plan, and their
+	// versions: an edit while the check runs makes it old (current).
+	docs map[string]docAt
+}
+
+type docAt struct {
+	d   *doc
+	ver int
+}
+
+// docsOf returns the open documents of meta's files and their versions.
+// The caller holds s.mu.
+func (s *server) docsOf(meta *pkgMeta) map[string]docAt {
+	docs := map[string]docAt{}
+	for _, f := range meta.Files {
+		if d := s.docs[f]; d != nil {
+			docs[f] = docAt{d, d.version}
+		}
+	}
+	return docs
+}
+
+// current reports whether the open documents of the package are those
+// that the planned check read, also for a check found kept: it matched
+// the texts of the plan. The caller holds s.mu.
+func (j *checkJob) current(s *server) bool {
+	for _, f := range j.meta.Files {
+		d, at := s.docs[f], j.docs[f]
+		if d != at.d || d != nil && d.version != at.ver {
+			return false
+		}
+	}
+	return true
 }
 
 func (j *checkJob) cOrNil() *checked {
@@ -1233,7 +1266,7 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 		if e.key == key && e.meta == meta {
 			if c := s.cfg.Shared.check(e.skey); c != nil {
 				s.cache = slices.Insert(slices.Delete(s.cache, i, i+1), 0, e)
-				return &checkJob{meta: meta, c: c}, nil
+				return &checkJob{meta: meta, c: c, docs: s.docsOf(meta)}, nil
 			}
 			s.cache = slices.Delete(s.cache, i, i+1)
 			break
@@ -1248,7 +1281,7 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 		fmt.Fprintf(h, "%d\x00", len(text))
 		h.Write(text)
 	}
-	j := &checkJob{meta: meta, r: r, bodies: bodies, key: key, skey: string(h.Sum(nil))}
+	j := &checkJob{meta: meta, r: r, bodies: bodies, key: key, skey: string(h.Sum(nil)), docs: s.docsOf(meta)}
 	if c := s.cfg.Shared.check(j.skey); c != nil {
 		j.c = c
 		s.storeCheck(j, c)
@@ -1478,7 +1511,9 @@ func (s *server) diagnose(path string, withWorker bool) {
 		}
 	}
 	s.mu.Lock()
-	if s.pgen[meta.ID] == gen && !s.noBackground() { // else a later diagnose publishes
+	// Else a later diagnose publishes: one that a later plan started, or
+	// the one of the edit that made the check old.
+	if s.pgen[meta.ID] == gen && !s.noBackground() && (job == nil || job.current(s)) {
 		if job != nil && job.c == nil {
 			s.storeCheck(job, live)
 		}
@@ -1652,7 +1687,7 @@ func (s *server) runWorker(metas []*pkgMeta, then func()) {
 				return
 			}
 			s.mu.Lock()
-			if s.pgen[l.m.ID] == l.gen && s.wgen[l.m.ID] == gens[l.m.ID] && !s.noBackground() {
+			if s.pgen[l.m.ID] == l.gen && s.wgen[l.m.ID] == gens[l.m.ID] && !s.noBackground() && l.job.current(s) {
 				if l.job.c == nil {
 					s.storeCheck(l.job, live)
 				}
