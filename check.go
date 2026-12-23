@@ -467,6 +467,10 @@ func stripBodies(f *ast.File) {
 }
 
 // diag is one diagnostic, in byte positions (0-based line, byte column).
+// onCheck, when set (tests), is called with the file count of each check
+// as it starts and as it ends.
+var onCheck atomic.Pointer[func(files int, start bool)]
+
 type diag struct {
 	File      string
 	Line, Col int
@@ -536,6 +540,10 @@ func checkCtx(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodi
 }
 
 func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
+	if f := onCheck.Load(); f != nil {
+		(*f)(len(meta.Files), true)
+		defer (*f)(len(meta.Files), false)
+	}
 	t0 := time.Now()
 	c := &checked{meta: meta, fset: token.NewFileSet(), files: map[string]*ast.File{}, bodies: map[string]bool{},
 		diags: map[string][]diag{}, text: map[string][]byte{}}

@@ -30,6 +30,8 @@ type client struct {
 	progress []string
 	// shown holds the window/showMessage texts the server sent.
 	shown []string
+	// history holds every diagnostics publication by file, oldest first.
+	history map[string][][]map[string]any
 }
 
 func startServer(t *testing.T, env []string) *client {
@@ -117,6 +119,10 @@ func (c *client) readLoop(cr io.Reader) {
 				_ = json.Unmarshal(m.Params, &p)
 				c.mu.Lock()
 				c.diags[uriPath(p.URI)] = p.Diagnostics
+				if c.history == nil {
+					c.history = map[string][][]map[string]any{}
+				}
+				c.history[uriPath(p.URI)] = append(c.history[uriPath(p.URI)], p.Diagnostics)
 				c.mu.Unlock()
 				// A wake-up for waitDiags; a full buffer already holds one, and
 				// a test that never waits must not stall the reader.
