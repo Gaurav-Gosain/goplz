@@ -60,10 +60,10 @@ func NewOutWriter(conn net.Conn, limit int, timeout time.Duration) *OutWriter {
 // Enqueue snapshots a JSON-RPC message and returns without waiting for I/O.
 // A newer diagnostic or progress report replaces a pending one for the
 // same URI or token. Begin and end separate successive uses of a token.
-// At capacity, the oldest replaceable message goes first. If none exists,
-// Enqueue rejects new non-responses with ErrOutQueueFull. Responses may
-// exceed the limit: even a queue full of responses must accept the next
-// response without blocking or losing an earlier one.
+// At capacity, a non-response that replaces none stops the writer and
+// gets ErrOutQueueFull: no message is dropped. Responses may exceed the
+// limit: even a queue full of responses must accept the next response
+// without blocking or losing an earlier one.
 func (w *OutWriter) Enqueue(v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
@@ -94,12 +94,14 @@ func (w *OutWriter) Enqueue(v any) error {
 	if old := w.latest[key]; old != nil && !boundary {
 		w.remove(old)
 	}
-	if w.queue.Len() >= w.limit {
-		if first := w.replaceable.Front(); first != nil {
-			w.remove(first.Value.(*list.Element))
-		} else if !response {
-			return ErrOutQueueFull
-		}
+	if w.queue.Len() >= w.limit && !response {
+		// A client this far behind has stalled. A dropped message would
+		// leave stale state in the editor (an error that is gone, a
+		// progress that never ends), so the session ends instead.
+		w.mu.Unlock()
+		w.stop()
+		w.mu.Lock()
+		return ErrOutQueueFull
 	}
 	e := w.queue.PushBack(frame)
 	if boundary {

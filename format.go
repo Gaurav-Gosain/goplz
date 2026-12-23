@@ -64,7 +64,10 @@ func (s *server) formatting(path string) (any, error) {
 // outside it may import (no internal or vendor packages), once per
 // environment. The list comes from GOROOT/src: no go list runs.
 func (s *server) stdPackages() []string {
-	ctx := s.buildContext()
+	ctx, err := s.buildContextCtx(s.goCtx(false))
+	if err != nil {
+		return nil // the session ends: nothing is cached from a refused go env
+	}
 	sh := s.cfg.Shared
 	k := envKey(s.cfg.Env)
 	sh.mu.Lock()
@@ -88,7 +91,9 @@ func (s *server) stdPackages() []string {
 // buildContext returns the build context of the session's environment, once
 // per environment (buildContextOf).
 func (s *server) buildContext() build.Context {
-	c, _ := s.buildContextCtx(context.Background())
+	// With the session's context: its go env stops with the session, and
+	// the lock it holds goes. A refused one is not cached.
+	c, _ := s.buildContextCtx(s.goCtx(false))
 	return c
 }
 

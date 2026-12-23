@@ -196,9 +196,9 @@ func (s *server) asked(m *message) {
 // path it takes (goCmd1 refuses it).
 func (s *server) goCtx(bg bool) context.Context {
 	if !bg {
-		return context.Background()
+		return s.bgCtx() // stops with the session
 	}
-	return pauseCtx(context.Background(), s.noBackground)
+	return pauseCtx(s.bgCtx(), s.noBackground)
 }
 
 // resync reloads the session after a pause, as on the first open of

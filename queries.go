@@ -90,7 +90,7 @@ func (s *server) graphFor(path string) (*graph, error) {
 		} else {
 			dir = dirOf(path)
 		}
-		root = s.cfg.Shared.rootOf(s.cfg.Env, dir)
+		root = s.rootOf(dir)
 		s.roots[path] = root
 	}
 	end := s.progress("Loading the workspace", root)
@@ -105,7 +105,7 @@ func (s *server) graphFor(path string) (*graph, error) {
 func (s *server) peekGraph(path string) *graph {
 	root := s.roots[path]
 	if root == "" {
-		root = s.cfg.Shared.rootOf(s.cfg.Env, dirOf(path))
+		root = s.rootOf(dirOf(path))
 	}
 	si := s.index()
 	k := root + "\x00" + envKey(s.cfg.Env)
@@ -1046,7 +1046,7 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 func (s *server) refGraph(path string) (*graph, error) {
 	if s.wsRoot != "" {
 		if rel, err := filepath.Rel(s.wsRoot, path); err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-			root := s.cfg.Shared.rootOf(s.cfg.Env, s.wsRoot)
+			root := s.rootOf(s.wsRoot)
 			return s.graphAt(root, s.overlayFile(), s.dirtyDocs())
 		}
 	}

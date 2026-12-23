@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"slices"
@@ -916,7 +917,22 @@ func (s *server) source(path string) ([]byte, bool) {
 // folder, or, with unsaved documents, a child of it that reads their
 // packages from source. Edits inside function bodies keep the child.
 func (s *server) getRealm() *realm {
-	r, _ := s.getRealmCtx(context.Background())
+	r, err := s.getRealmCtx(s.goCtx(false))
+	if err != nil {
+		// The session ends (its go env stopped): a realm of its own, not
+		// shared, so that the request can finish.
+		return newRealmSizes(s.cfg.Env, "", types.SizesFor("gc", runtime.GOARCH))
+	}
+	return r
+}
+
+// rootOf is Shared.rootOf with the session's context: a refused go env
+// gives dir and is not cached.
+func (s *server) rootOf(dir string) string {
+	r, err := s.cfg.Shared.rootOfCtx(s.goCtx(false), s.cfg.Env, dir)
+	if err != nil {
+		return dir
+	}
 	return r
 }
 

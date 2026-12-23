@@ -88,6 +88,11 @@ var goLists atomic.Int64
 // and refused is true for one that does not start in a heap pause.
 var onGoCmd atomic.Pointer[func(dir string, args []string, bg, refused bool)]
 
+// errStopped: the work of a go command ended (its session ended), so
+// the command did not start or was stopped. Callers treat it as a
+// refusal in a pause: they record nothing from it.
+var errStopped = fmt.Errorf("the session ended: %w", errPaused)
+
 // pauseKey marks the context of background work: its value is a pauseGate.
 type pauseKey struct{}
 
@@ -111,10 +116,7 @@ func pauseCtx(ctx context.Context, paused func() bool) context.Context {
 // with no export data), so its caller keeps none of them. Foreground work
 // has no gate: nothing is refused.
 func refusalScope(ctx context.Context) (context.Context, func() bool) {
-	g, ok := ctx.Value(pauseKey{}).(pauseGate)
-	if !ok {
-		return ctx, func() bool { return false }
-	}
+	g, _ := ctx.Value(pauseKey{}).(pauseGate) // foreground work: no paused
 	b := new(atomic.Bool)
 	g.refused = append(slices.Clip(g.refused), b)
 	return context.WithValue(ctx, pauseKey{}, g), b.Load
@@ -130,15 +132,22 @@ func refusedIn(ctx context.Context) bool {
 // goCmd1 starts every go command of goplz: one for background work does not
 // start while the daemon is paused.
 func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
-	g, bg := ctx.Value(pauseKey{}).(pauseGate)
-	if bg && g.paused() {
+	g, _ := ctx.Value(pauseKey{}).(pauseGate)
+	bg := g.paused != nil
+	refuse := func(err error) ([]byte, error) {
 		for _, b := range g.refused {
 			b.Store(true)
 		}
+		return nil, err
+	}
+	if ctx.Err() != nil || bg && g.paused() {
 		if f := onGoCmd.Load(); f != nil {
-			(*f)(dir, args, true, true)
+			(*f)(dir, args, bg, true)
 		}
-		return nil, errPaused
+		if ctx.Err() != nil {
+			return refuse(errStopped)
+		}
+		return refuse(errPaused)
 	}
 	if f := onGoCmd.Load(); f != nil {
 		(*f)(dir, args, bg, false)
@@ -149,12 +158,16 @@ func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]by
 			(*f)(dir, args)
 		}
 	}
-	cmd := exec.Command("go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			// Killed with its session: its output is partial.
+			return refuse(errStopped)
+		}
 		return out.Bytes(), fmt.Errorf("go %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return out.Bytes(), nil
