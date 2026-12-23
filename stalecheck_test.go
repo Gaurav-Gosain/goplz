@@ -116,3 +116,69 @@ func staleSince(t *testing.T, c *client, file string, n int, what string) {
 		}
 	}
 }
+
+// TestReopenDuringDiagnosis: the diagnosis that a close starts plans with
+// no open file and waits; the file opens again with a new version. The
+// diagnosis publishes nothing for the reopened file: not the old worker
+// errors under the new version.
+func TestReopenDuringDiagnosis(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const src = "package a\n\nfunc F() int {\n\treturn 1\n}\n"
+	dir := writeTree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n", "a/a.go": src})
+	aFile := filepath.Join(dir, "a", "a.go")
+	var calls atomic.Int32
+	worker := func(CheckRequest) (CheckResult, error) {
+		if calls.Add(1) == 1 {
+			// An analyzer's finding: the session shows it with the version
+			// that the worker saw.
+			return CheckResult{Diags: []diag{{File: aFile, Line: 4, Col: 9, Msg: "old worker error", Source: "vet"}}}, nil
+		}
+		return CheckResult{}, nil
+	}
+	c := startServerWith(t, Config{Env: env, Worker: worker, Indexer: noIndexer})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("initialized", map[string]any{})
+	open := func(v int) {
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": v, "text": src}})
+	}
+	open(1)
+	c.waitDiags(aFile, func(d []map[string]any) bool { return len(d) > 0 })
+	planned := make(chan struct{})
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	var armed atomic.Bool
+	armed.Store(true)
+	ph := func(p string) {
+		if p == aFile && armed.CompareAndSwap(true, false) {
+			close(planned)
+			<-hold
+		}
+	}
+	old := onPlanned.Swap(&ph)
+	t.Cleanup(func() { onPlanned.Store(old) })
+	c.notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	select {
+	case <-planned:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no diagnosis after the close in 30 s\n%s", goroutines())
+	}
+	open(2)
+	c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	c.mu.Lock()
+	n := len(c.history[aFile])
+	c.mu.Unlock()
+	release()
+	time.Sleep(3 * time.Second)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, d := range c.history[aFile][n:] {
+		for _, e := range d {
+			if msg, _ := e["message"].(string); strings.Contains(msg, "old worker error") {
+				t.Errorf("after the reopen: publication %d has the old worker error", n+i)
+			}
+		}
+	}
+}
