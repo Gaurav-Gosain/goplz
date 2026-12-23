@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/types"
 	"io/fs"
 	"maps"
 	"os"
@@ -260,13 +261,16 @@ func effectiveEnv(env []string) string {
 
 // checkPreKey is the key of a check of metas: what the request fixes. The
 // inputs that the check reads are in the entry (inputRec).
-func checkPreKey(ctx context.Context, env []string, metas []*pkgMeta, source []string) (string, bool) {
+func checkPreKey(ctx context.Context, env []string, sizes types.Sizes, metas []*pkgMeta, source []string) (string, bool) {
 	be, ok := buildEnv(ctx, env)
 	if !ok {
 		return "", false
 	}
 	h := sha256.New()
 	fmt.Fprintf(h, "goplz check %d\x00%s\x00%s\x00%s\x00", checkCacheVersion, binaryID(), effectiveEnv(env), be)
+	// The sizes that the checker uses (from the last GOARCH that is set,
+	// while a go env reads the last one, also when it is empty).
+	fmt.Fprintf(h, "sizes\x00%T %+v\x00", sizes, sizes)
 	fmt.Fprintf(h, "source\x00%s\x00", strings.Join(slices.Sorted(slices.Values(source)), "\x00"))
 	for _, m := range metas {
 		fmt.Fprintf(h, "pkg\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00", m.ID, m.Path, m.Name, m.Dir, m.Root, m.GoVersion, m.Error)
@@ -378,21 +382,36 @@ func (s *snapshot) readFile(path string) ([]byte, error) {
 // reads the same now: each file through snap, each listing in r (listed
 // with dir if missing), and each choice between export data and source,
 // as the loader of r makes it (realm.loadCtx).
-func lookupCheck(ctx context.Context, r *realm, snap *snapshot, dir, key string) (CheckResult, bool) {
+func lookupCheck(ctx context.Context, r *realm, snap *snapshot, dirs []string, key string) (CheckResult, bool) {
 	e, ok := loadCheckEntry(key)
 	if !ok {
 		return CheckResult{}, false
 	}
 	ctx, refused := refusalScope(ctx)
-	var pkgs []string
-	for k := range e.Inputs {
-		if kind, p, _ := strings.Cut(k, "\x00"); kind == "l" {
-			pkgs = append(pkgs, p)
+	// Each listing from the directory that the check listed it from, in
+	// the order of the checked packages: a module decides which version
+	// of an import it gets. A listing that the request gave has no
+	// directory; it must be in the request again.
+	from := map[string][]string{}
+	for k, v := range e.Inputs {
+		if kind, p, _ := strings.Cut(k, "\x00"); kind == "d" && v != "" {
+			from[v] = append(from[v], p)
+		}
+	}
+	order := slices.Clone(dirs)
+	for _, d := range slices.Sorted(maps.Keys(from)) {
+		if !slices.Contains(order, d) {
+			order = append(order, d)
 		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ensureUnlocked(ctx, dir, pkgs)
+	for _, d := range order {
+		if ps := from[d]; len(ps) > 0 {
+			slices.Sort(ps)
+			r.ensureUnlocked(ctx, d, ps)
+		}
+	}
 	if refused() {
 		return CheckResult{}, false
 	}
@@ -426,6 +445,10 @@ func lookupCheck(ctx context.Context, r *realm, snap *snapshot, dir, key string)
 			}
 		case "s":
 			if exported {
+				return CheckResult{}, false
+			}
+		case "d":
+			if r.listedFrom[p] != v {
 				return CheckResult{}, false
 			}
 		case "e":

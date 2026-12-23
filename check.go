@@ -83,6 +83,9 @@ type realm struct {
 	// listing of each package they load, and how they load it (the worker
 	// cache, checkcache.go).
 	rec *inputRec
+	// listedFrom is the directory that go list resolved each listing
+	// from (a module decides which version of an import it gets).
+	listedFrom map[string]string
 }
 
 // child returns a realm for unsaved documents: the packages in fromSource
@@ -198,7 +201,7 @@ func (r *realm) ensure(dir string, paths []string) {
 func (r *realm) ensureCtx(ctx context.Context, dir string, paths []string) {
 	if missing := r.missing(paths); len(missing) > 0 {
 		if out, err := r.list(ctx, dir, missing); !errors.Is(err, errPaused) {
-			r.merge(missing, out)
+			r.merge(dir, missing, out)
 		}
 	}
 }
@@ -250,7 +253,7 @@ func (r *realm) ensureUnlocked(ctx context.Context, dir string, paths []string) 
 		return r.list(ctx, dir, missing)
 	}()
 	if !errors.Is(err, errPaused) {
-		r.merge(missing, out)
+		r.merge(dir, missing, out)
 	}
 }
 
@@ -306,7 +309,10 @@ func (r *realm) list(ctx context.Context, dir string, missing []string) ([]byte,
 }
 
 // merge records the output of list; entries already there stay.
-func (r *realm) merge(missing []string, out []byte) {
+func (r *realm) merge(dir string, missing []string, out []byte) {
+	if r.listedFrom == nil {
+		r.listedFrom = map[string]string{}
+	}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {
 		var p struct {
@@ -320,6 +326,7 @@ func (r *realm) merge(missing []string, out []byte) {
 		if _, ok := r.exports[p.ImportPath]; ok {
 			continue
 		}
+		r.listedFrom[p.ImportPath] = dir
 		l := p.listed
 		if p.Error != nil {
 			l.Error = p.Error.Err
@@ -329,6 +336,7 @@ func (r *realm) merge(missing []string, out []byte) {
 	for _, p := range missing {
 		if _, ok := r.exports[p]; !ok {
 			r.exports[p] = listed{Error: "not found by go list"}
+			r.listedFrom[p] = dir
 		}
 	}
 	if r.listed != nil {
@@ -375,6 +383,7 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 	l := r.exports[path]
 	if r.rec != nil {
 		r.rec.put("l\x00"+path, listingDigest(l))
+		r.rec.put("d\x00"+path, r.listedFrom[path])
 		if r.base != nil {
 			r.rec.fail() // a base realm's packages are not recorded
 		}
@@ -409,7 +418,13 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 			msg = "no export data"
 		}
 		if r.rec != nil {
-			r.rec.put("e\x00"+path, "")
+			if l.Export != "" && !r.fromSource[path] {
+				// The export file failed: one that comes back at the same
+				// path changes no listing. Nothing is kept.
+				r.rec.fail()
+			} else {
+				r.rec.put("e\x00"+path, "")
+			}
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}

@@ -106,10 +106,14 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	keyed := req.Exports != nil
 	var key string
 	if keyed {
-		key, keyed = checkPreKey(ctx, env, metas, req.Source)
+		key, keyed = checkPreKey(ctx, env, r.sizes, metas, req.Source)
 	}
 	if keyed {
-		if res, ok := lookupCheck(ctx, r, snap, metas[0].Dir, key); ok {
+		var dirs []string
+		for _, m := range metas {
+			dirs = append(dirs, m.Dir)
+		}
+		if res, ok := lookupCheck(ctx, r, snap, dirs, key); ok {
 			return res, nil
 		}
 		r.rec = &inputRec{in: map[string]string{}}
