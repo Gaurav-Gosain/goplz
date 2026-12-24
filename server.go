@@ -66,8 +66,9 @@ type Shared struct {
 	heapSource func() uint64 // the live heap (tests); nil: liveHeap
 	heapEvery  time.Duration // how often the heap is read (tests); 0: heapSampleEvery
 	heap       heapPause
-	bg         admission // the background checks in flight
-	workers    admission // the worker runs in flight
+	bg         admission               // the background checks in flight
+	flights    map[string]*checkFlight // the checks in flight by checkJob.skey; under mu
+	workers    admission               // the worker runs in flight
 }
 
 // NewShared returns an empty Shared.
@@ -1321,10 +1322,84 @@ func (s *server) planCheck(path string, bg bool) (*checkJob, error) {
 // its check of path and let the session lock go.
 var onPlanned atomic.Pointer[func(path string)]
 
-// runCheck runs a planned check. It needs no session lock. A background
-// check (bg) returns errPaused when the daemon paused while it waited for
-// the realm.
+// checkFlight is a planned check that runs now. Work of any session that
+// needs the same check (checkJob.skey) waits for it.
+type checkFlight struct {
+	s    *server // the session that runs it
+	done chan struct{}
+	c    *checked // set before done closes; nil: nothing was kept
+}
+
+// claimCheck returns the flight of the check skey, and whether the caller
+// is the one that runs it: then it must call endCheck.
+func (sh *Shared) claimCheck(s *server, skey string) (*checkFlight, bool) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if f := sh.flights[skey]; f != nil {
+		return f, false
+	}
+	if sh.flights == nil {
+		sh.flights = map[string]*checkFlight{}
+	}
+	f := &checkFlight{s: s, done: make(chan struct{})}
+	sh.flights[skey] = f
+	return f, true
+}
+
+// endCheck ends the flight f of skey with its result, or nil.
+func (sh *Shared) endCheck(skey string, f *checkFlight, c *checked) {
+	sh.mu.Lock()
+	delete(sh.flights, skey)
+	sh.mu.Unlock()
+	f.c = c
+	close(f.done)
+}
+
+// runCheck runs a planned check, or waits for the same check in flight. It
+// needs no session lock. A background check (bg) returns errPaused when
+// the daemon paused while it waited for the realm.
+//
+// Background checks run without the session lock, so a request can come
+// while the check that it needs runs. Before it waited here, it ran the
+// same go list and type check a second time.
 func (s *server) runCheck(j *checkJob, bg bool) (*checked, error) {
+	for {
+		f, mine := s.cfg.Shared.claimCheck(s, j.skey)
+		if mine {
+			return s.flyCheck(j, bg, f)
+		}
+		if err := s.waitCheck(j, f); err != nil {
+			return nil, err
+		}
+		if f.c != nil {
+			return f.c, nil
+		}
+		// The other one kept nothing (a pause, the end of its session, a
+		// panic): this work runs the check itself.
+	}
+}
+
+// waitCheck waits for the end of the flight f, or of the session. The
+// session that runs f shows its progress; another one shows its own.
+func (s *server) waitCheck(j *checkJob, f *checkFlight) error {
+	if f.s != s {
+		defer s.progress("Loading "+j.meta.Path, "go list and type check")()
+	}
+	select {
+	case <-f.done:
+		return nil
+	case <-s.bgCtx().Done():
+		return errPaused
+	}
+}
+
+// flyCheck runs the planned check j as the flight f.
+func (s *server) flyCheck(j *checkJob, bg bool, f *checkFlight) (kept *checked, err error) {
+	defer func() { s.cfg.Shared.endCheck(j.skey, f, kept) }() // also after a panic
+	// A flight that ended between the plan and the claim kept its result.
+	if c := s.cfg.Shared.check(j.skey); c != nil {
+		return c, nil
+	}
 	end := s.progress("Loading "+j.meta.Path, "go list and type check")
 	defer end()
 	c := func() *checked {

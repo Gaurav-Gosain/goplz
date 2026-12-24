@@ -41,6 +41,9 @@ type realm struct {
 	pkgs    map[string]*types.Package // by import path
 	read    map[string]bool           // packages read whole
 	exports map[string]listed         // by import path
+	// listing holds the import paths that a go list of ensureUnlocked lists
+	// now, without mu held; the channel closes when it ends.
+	listing map[string]chan struct{}
 	sizes   types.Sizes
 	overlay string // go command overlay of unsaved documents, or ""
 
@@ -196,18 +199,79 @@ func (r *realm) ensureCtx(ctx context.Context, dir string, paths []string) {
 // make it run for a minute, and other sessions read the realm meanwhile.
 func (r *realm) ensureUnlocked(ctx context.Context, dir string, paths []string) {
 	missing := r.missing(paths)
+	// Another check may list some of them now: wait for its go list, then
+	// list what is still missing (all of it, when that one was refused).
+	for len(missing) > 0 && ctx.Err() == nil {
+		done := r.listingNow(missing)
+		missing = r.missing(paths) // the base may have listed them
+		if done == nil {
+			break
+		}
+		r.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		r.mu.Lock()
+		missing = r.missing(paths)
+	}
 	if len(missing) == 0 {
 		return
+	}
+	done := make(chan struct{})
+	if r.listing == nil {
+		r.listing = map[string]chan struct{}{}
+	}
+	for _, p := range missing {
+		r.listing[p] = done
 	}
 	out, err := func() ([]byte, error) {
 		r.mu.Unlock()
 		// Also after a panic: the caller's deferred unlock needs the lock.
-		defer r.mu.Lock()
+		// The waiters go on once the caller lets the lock go, after merge.
+		defer func() {
+			r.mu.Lock()
+			for _, p := range missing {
+				if r.listing[p] == done {
+					delete(r.listing, p)
+				}
+			}
+			close(done)
+		}()
 		return r.list(ctx, dir, missing)
 	}()
 	if !errors.Is(err, errPaused) {
 		r.merge(missing, out)
 	}
+}
+
+// listingNow returns the channel of a go list that lists one of paths now,
+// in r or in its base, or nil. A child lists without an overlay, as its base
+// does, so it takes what the base has listed since the child was made: an
+// edit during the first go list of a package makes a child at once. The
+// caller holds r.mu.
+func (r *realm) listingNow(paths []string) chan struct{} {
+	for _, p := range paths {
+		if done := r.listing[p]; done != nil {
+			return done
+		}
+	}
+	if r.base == nil {
+		return nil
+	}
+	r.base.mu.Lock()
+	defer r.base.mu.Unlock()
+	for p, l := range r.base.exports {
+		if _, ok := r.exports[p]; !ok {
+			r.exports[p] = l
+		}
+	}
+	for _, p := range paths {
+		if done := r.base.listing[p]; done != nil {
+			return done
+		}
+	}
+	return nil
 }
 
 func (r *realm) missing(paths []string) []string {
