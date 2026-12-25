@@ -193,7 +193,7 @@ const (
 		{
 			"exported func signature",
 			map[string]string{
-				"a.go": strings.Replace(base["a.go"], "func F(x int) int", "func F(x int) string", 1),
+				"a.go": strings.Replace(base["a.go"], "func F(x int) int {\n\tfmt.Use(x)\n\treturn helper(x)\n}", "func F(x int) string {\n\tfmt.Use(x)\n\treturn \"\"\n}", 1),
 			},
 		},
 		{

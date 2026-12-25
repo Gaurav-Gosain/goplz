@@ -101,11 +101,11 @@ func TestEditIdleParksAndReleasesMemory(t *testing.T) {
 		})
 		c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 		c.notify("initialized", map[string]any{})
-		c.call("workspace/symbol", map[string]any{"query": "F"})
 		c.notify("textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{"uri": pathURI(file), "languageId": "go", "version": 1, "text": src},
 		})
 		c.waitDiags(file, func(ds []map[string]any) bool { return len(ds) == 0 })
+		c.call("workspace/symbol", map[string]any{"query": "F"})
 		return c
 	}
 
