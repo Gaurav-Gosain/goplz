@@ -51,6 +51,9 @@ type Config struct {
 	// idleAfter, if set, gives the idle time in place of sessionIdle
 	// (tests: they change it during a session).
 	idleAfter func() time.Duration
+	// importerAfter, if set, gives the quiet time before closed importer
+	// checks start in place of importerQuiet (tests).
+	importerAfter func() time.Duration
 	// writeTimeout, if set, bounds each write to a client connection
 	// (tests).
 	writeTimeout time.Duration
@@ -77,6 +80,7 @@ type Shared struct {
 	watchMu    sync.Mutex              // held while a watch event acts (actOnChange)
 	watched    map[string]watchState   // file states at the last watch event acted on, by realm key and path; under mu
 	workers    admission               // the worker runs in flight
+	importers  admission               // one importer run at a time for the whole daemon
 }
 
 // NewShared returns an empty Shared.
@@ -206,12 +210,14 @@ type doc struct {
 	version int
 	decl    string // declHash of text at declVer
 	declVer int
-	// workerDecl is decl when the worker last checked the importers.
+	// workerDecl is decl when declarations were last seen.
 	workerDecl string
-	// declText is text at workerDecl; changed holds the exported names whose
-	// declarations changed since the importers were last checked.
-	declText []byte
-	changed  []string
+	// everDeclChanged is true once declHash changed since didOpen.
+	everDeclChanged bool
+	// impBaseline is text at didOpen, for the initial exported API baseline.
+	impBaseline []byte
+	// impCheckedText is text at the last completed direct importer check.
+	impCheckedText []byte
 }
 
 type server struct {
@@ -258,13 +264,19 @@ type server struct {
 	dirImps    map[string]*dirImports     // directory -> imports of its files (completion)
 	pfset      *token.FileSet
 	gorootDir  string
-	roots      map[string]string         // file -> workspace root
-	wsRoot     string                    // the client's root folder
-	pendingImp map[string]bool           // file -> a pending worker run also checks importers
-	diagBusy   map[string]*diagRun       // file -> its diagnose run in flight
-	workBusy   map[string]*workRun       // package IDs -> their worker run in flight
-	workerVer  map[string]map[string]int // package ID -> open file -> version the worker saw
-	pubVer     map[string]int            // open file -> version of the last publish
+	roots         map[string]string         // file -> workspace root
+	wsRoot        string                    // the client's root folder
+	editGen       uint64                    // incremented on every didChange
+	lastEdit      time.Time                 // time of the last didChange
+	impQueue      map[string]bool           // file -> saved since last edit
+	impCtx        context.Context           // context of current editGen's importer runs
+	impCancel     context.CancelFunc        // cancels impCtx on a new edit or resync
+	lastImpAPI    map[string]string         // package ID -> exported API at last direct importer check
+	lastFarImpAPI map[string]string         // package ID -> exported API at last far importer check
+	diagBusy      map[string]*diagRun       // file -> its diagnose run in flight
+	workBusy      map[string]*workRun       // package IDs -> their worker run in flight
+	workerVer     map[string]map[string]int // package ID -> open file -> version the worker saw
+	pubVer        map[string]int            // open file -> version of the last publish
 }
 
 const maxChecked = 8
@@ -337,7 +349,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	}
 	s := &server{cfg: cfg, out: o, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, pendingImp: map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	s.lastAsk.Store(time.Now().UnixNano())
 	defer s.stopTimers()
@@ -406,6 +418,7 @@ func (s *server) stopTimers() {
 		return
 	}
 	defer s.mu.Unlock()
+	s.cancelImportersLocked()
 	for k, t := range s.timers {
 		t.Stop()
 		delete(s.timers, k)
@@ -593,7 +606,8 @@ func (s *server) handle(m *message) {
 		s.mu.Lock()
 		d := &doc{text: []byte(p.TextDocument.Text), version: p.TextDocument.Version}
 		d.decl, d.declVer = declHash(path, d.text), d.version
-		d.workerDecl, d.declText = d.decl, d.text
+		d.workerDecl = d.decl
+		d.impBaseline, d.impCheckedText = d.text, d.text
 		s.docs[path] = d
 		s.staleFor(path)
 		s.mu.Unlock()
@@ -619,17 +633,29 @@ func (s *server) handle(m *message) {
 		declChanged := d.decl != d.workerDecl
 		if declChanged {
 			d.workerDecl = d.decl
-			for _, n := range changedDecls(path, d.declText, d.text) {
-				if !slices.Contains(d.changed, n) {
-					d.changed = append(d.changed, n)
-				}
-			}
-			d.declText = d.text
+			d.everDeclChanged = true
 		}
 		s.staleFor(path)
+		// Every edit in this session cancels in-flight closed importer
+		// checks and restarts the quiet window.
+		s.editGen++
+		s.lastEdit = time.Now()
+		s.cancelImportersLocked()
+		if !strings.HasSuffix(path, "_test.go") {
+			if declChanged {
+				s.impQueue[path] = false
+			} else if _, queued := s.impQueue[path]; queued {
+				s.impQueue[path] = false
+			}
+		}
+		reschedImp := len(s.impQueue) > 0
+		impGen := s.editGen
 		s.mu.Unlock()
+		if reschedImp {
+			s.scheduleImporters(impGen, s.importerDelay())
+		}
 		// The open file now; the whole package (other files, analyzers) when
-		// typing pauses; importers soon after a declaration changes.
+		// typing pauses.
 		s.schedule(path, 300*time.Millisecond, false)
 		if declChanged {
 			// Open files of other packages may use the changed declarations.
@@ -644,19 +670,45 @@ func (s *server) handle(m *message) {
 			for _, f := range others {
 				s.schedule(f, 300*time.Millisecond, false)
 			}
-			s.scheduleWorker(path, 500*time.Millisecond, true)
+			s.scheduleWorker(path, 500*time.Millisecond)
 		} else {
-			s.scheduleWorker(path, 2*time.Second, false)
+			s.scheduleWorker(path, 2*time.Second)
 		}
 	case "textDocument/didSave":
 		s.mu.Lock()
+		if meta := s.metas[path]; meta != nil {
+			s.ensureImpBaselineLocked(meta)
+		}
 		s.staleGraphs()
 		s.dropRealm()
 		s.metas = map[string]*pkgMeta{}
+		var reschedImp bool
+		var impGen uint64
+		var impDelay time.Duration
+		if !strings.HasSuffix(path, "_test.go") {
+			if d := s.docs[path]; d != nil && d.everDeclChanged {
+				s.impQueue[path] = true
+				reschedImp = true
+				impGen = s.editGen
+				if rem := s.importerDelay() - time.Since(s.lastEdit); rem > 0 {
+					impDelay = rem
+				}
+			}
+		}
 		s.mu.Unlock()
 		s.schedule(path, 0, true)
+		if reschedImp {
+			s.scheduleImporters(impGen, impDelay)
+		}
 	case "textDocument/didClose":
 		s.mu.Lock()
+		if s.impQueue[path] {
+			if meta := s.metas[path]; meta != nil {
+				s.ensureImpBaselineLocked(meta)
+			}
+		} else {
+			delete(s.impQueue, path)
+		}
 		delete(s.docs, path)
 		s.staleFor(path)
 		s.mu.Unlock()
@@ -1197,6 +1249,11 @@ func (s *server) metaFor(path string) (*pkgMeta, error) {
 // metaAt is metaFor; for background work (bg) it returns errPaused in
 // place of a go list while the daemon is paused.
 func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
+	return s.metaAtCtx(s.goCtx(bg), path, bg)
+}
+
+// metaAtCtx is metaAt with ctx for any go command it starts.
+func (s *server) metaAtCtx(ctx context.Context, path string, bg bool) (*pkgMeta, error) {
 	if m := s.metas[path]; m != nil {
 		return m, nil
 	}
@@ -1208,7 +1265,7 @@ func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
 			// For background work the gate looks at the pause when the go
 			// env starts: after a wait for the cache of roots too.
 			var err error
-			if root, err = s.cfg.Shared.rootOfCtx(s.goCtx(bg), s.cfg.Env, dirOf(path)); err != nil {
+			if root, err = s.cfg.Shared.rootOfCtx(ctx, s.cfg.Env, dirOf(path)); err != nil {
 				return nil, err
 			}
 		}
@@ -1225,10 +1282,13 @@ func (s *server) metaAt(path string, bg bool) (*pkgMeta, error) {
 		if !inModule(s.cfg.Env, dirOf(path)) {
 			return nil, errNoModule
 		}
+		if ctx.Err() != nil {
+			return nil, errStopped
+		}
 		if bg && s.noBackground() {
 			return nil, errPaused
 		}
-		if m, err = pkgForCtx(s.goCtx(bg), s.cfg.Env, path, ov); err != nil {
+		if m, err = pkgForCtx(ctx, s.cfg.Env, path, ov); err != nil {
 			return nil, err
 		}
 	}
@@ -1591,30 +1651,130 @@ func (s *server) diagnoseMerged(path string, withWorker bool) {
 	}
 }
 
-// scheduleWorker runs the whole-package check of path's package after
-// delay, and with importers also checks the workspace packages that import
-// it. A later call for the same file restarts the delay but keeps importers.
-func (s *server) scheduleWorker(path string, delay time.Duration, importers bool) {
+// scheduleWorker runs the whole-package check of path's package after delay.
+func (s *server) scheduleWorker(path string, delay time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := "w\x00" + path
 	if t := s.timers[k]; t != nil {
-		if t.Stop() && s.pendingImp[path] {
-			importers = true
-		}
+		t.Stop()
 	}
-	s.pendingImp[path] = importers
 	s.timers[k] = time.AfterFunc(delay, func() {
 		defer s.guard("worker check of " + path)
-		s.mu.Lock()
-		imp := s.pendingImp[path]
-		delete(s.pendingImp, path)
-		s.mu.Unlock()
 		s.diagnoseMerged(path, true)
-		if imp {
-			s.diagnoseImporters(path)
-		}
 	})
+}
+
+func (s *server) importerDelay() time.Duration {
+	if f := s.cfg.importerAfter; f != nil {
+		return f()
+	}
+	return importerQuiet
+}
+
+func (s *server) cancelImportersLocked() {
+	if t := s.timers["imp\x00"]; t != nil {
+		t.Stop()
+		delete(s.timers, "imp\x00")
+	}
+	if s.impCancel != nil {
+		s.impCancel()
+		s.impCancel = nil
+		s.impCtx = nil
+	}
+}
+
+func snapSource(snap map[string][]byte) sourceFunc {
+	return func(p string) ([]byte, bool) {
+		if t, ok := snap[p]; ok {
+			return t, true
+		}
+		b, err := os.ReadFile(p)
+		return b, err == nil
+	}
+}
+
+// ensureImpBaselineLocked records the pre-edit exported API of meta if it
+// has not been recorded yet. The caller holds s.mu.
+func (s *server) ensureImpBaselineLocked(meta *pkgMeta) {
+	if _, ok := s.lastImpAPI[meta.ID]; ok {
+		return
+	}
+	baseSnap := make(map[string][]byte, len(meta.Files))
+	for _, f := range meta.Files {
+		if dd := s.docs[f]; dd != nil {
+			baseSnap[f] = dd.impBaseline
+		}
+	}
+	base := pkgExportedAPI(meta, snapSource(baseSnap))
+	s.lastImpAPI[meta.ID] = base
+	s.lastFarImpAPI[meta.ID] = base
+}
+
+// scheduleImporters runs pending closed-importer checks after delay if no
+// new edit arrives in this session.
+func (s *server) scheduleImporters(gen uint64, delay time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.editGen != gen {
+		return
+	}
+	const key = "imp\x00"
+	if t := s.timers[key]; t != nil {
+		t.Stop()
+	}
+	s.timers[key] = time.AfterFunc(delay, func() {
+		defer s.guard("importers")
+		s.runPendingImporters(gen)
+	})
+}
+
+func (s *server) runPendingImporters(gen uint64) {
+	if s.noBackground() {
+		return
+	}
+	s.mu.Lock()
+	if s.noBackground() || s.editGen != gen || len(s.impQueue) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	if s.impCancel == nil {
+		s.impCtx, s.impCancel = context.WithCancel(s.bgCtx())
+	}
+	impCtx := s.impCtx
+	pending := maps.Clone(s.impQueue)
+	s.mu.Unlock()
+
+	release, ok := s.cfg.Shared.admitImporter(impCtx)
+	if !ok {
+		return
+	}
+	defer release()
+
+	for _, p := range slices.Sorted(maps.Keys(pending)) {
+		if impCtx.Err() != nil || s.noBackground() {
+			return
+		}
+		saved := pending[p]
+		s.mu.Lock()
+		if s.editGen != gen {
+			s.mu.Unlock()
+			return
+		}
+		if cur, ok := s.impQueue[p]; ok && cur {
+			saved = true
+		}
+		s.mu.Unlock()
+		if s.diagnoseImporters(impCtx, p, saved) && impCtx.Err() == nil {
+			s.mu.Lock()
+			if s.editGen == gen {
+				if cur, ok := s.impQueue[p]; ok && (!cur || saved) {
+					delete(s.impQueue, p)
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
 }
 
 const msgNoModule = "This file is outside a Go module. No go.mod is in its directory or above it, so goplz does not check the file. To check it, run go mod init at the root of the module."
@@ -1917,171 +2077,458 @@ type workRun struct {
 	then  []func()
 }
 
-// diagnoseImporters checks the workspace packages that import the package
-// of path, directly or not, when the workspace graph is at hand.
-func (s *server) diagnoseImporters(path string) {
-	if s.noBackground() {
-		return
+type preparedWorker struct {
+	metas    []*pkgMeta
+	req      CheckRequest
+	gens     map[string]int
+	versions map[string]int
+}
+
+// prepareImporterWorker snapshots the realm and overlays and bumps wgen for
+// metas. The caller holds no session lock.
+func (s *server) prepareImporterWorker(impCtx context.Context, metas []*pkgMeta) (*preparedWorker, bool) {
+	var valid []*pkgMeta
+	for _, m := range metas {
+		if len(m.Files) > 0 {
+			valid = append(valid, m)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, false
+	}
+	if impCtx.Err() != nil || s.noBackground() {
+		return nil, false
+	}
+	goCtx := pauseCtx(impCtx, s.noBackground)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if impCtx.Err() != nil || s.noBackground() {
+		return nil, false
+	}
+	r, err := s.getRealmCtx(goCtx)
+	if err != nil {
+		return nil, false
+	}
+	req := CheckRequest{File: valid[0].Files[0], Env: s.cfg.Env, Overlays: map[string]string{}, Pkgs: valid, Exports: map[string]listed{}}
+	if r.base != nil {
+		r.mu.Lock()
+		maps.Copy(req.Exports, r.exports)
+		r.mu.Unlock()
+		req.Source = slices.Sorted(maps.Keys(r.fromSource))
+	} else {
+		r.mu.Lock()
+		maps.Copy(req.Exports, r.exports)
+		r.mu.Unlock()
+	}
+	versions := make(map[string]int, len(s.docs))
+	for p, d := range s.docs {
+		req.Overlays[p] = string(d.text)
+		versions[p] = d.version
+	}
+	gens := make(map[string]int, len(valid))
+	for _, m := range valid {
+		s.wgen[m.ID]++
+		gens[m.ID] = s.wgen[m.ID]
+		if s.files[m.ID] == nil {
+			s.files[m.ID] = map[string]bool{}
+		}
+		for _, f := range m.Files {
+			s.files[m.ID][f] = true
+		}
+	}
+	return &preparedWorker{metas: valid, req: req, gens: gens, versions: versions}, true
+}
+
+// execImporterWorker runs prep in a worker slot and publishes its results.
+// Cancelling impCtx aborts the wait, kills a running worker process, and
+// drops its results.
+func (s *server) execImporterWorker(impCtx context.Context, prep *preparedWorker, ownerPkgID string, isFar bool) bool {
+	release, ok := s.cfg.Shared.admitWorker(impCtx)
+	if !ok {
+		return false
+	}
+	defer release()
+	if impCtx.Err() != nil || s.noBackground() {
+		return false
+	}
+	req := prep.req
+	req.ctx = pauseCtx(impCtx, s.noBackground)
+	run := s.cfg.Worker
+	if run == nil {
+		run = RunCheck
+	}
+	res, err := run(req)
+	if impCtx.Err() != nil || s.noBackground() {
+		return false
+	}
+	if err != nil {
+		s.cfg.Log("worker %s: %v", prep.metas[0].ID, err)
+		return false
 	}
 	s.mu.Lock()
-	if s.noBackground() {
+	if impCtx.Err() != nil || s.noBackground() {
 		s.mu.Unlock()
-		return
+		return false
 	}
-	meta, err := s.metaAt(path, true)
-	var names []string
-	if d := s.docs[path]; d != nil {
-		names, d.changed = d.changed, nil
+	byPkg := map[string]map[string][]diag{}
+	for _, d := range res.Diags {
+		id := d.Pkg
+		if id == "" {
+			id = prep.metas[0].ID
+		}
+		if byPkg[id] == nil {
+			byPkg[id] = map[string][]diag{}
+		}
+		byPkg[id][d.File] = append(byPkg[id][d.File], d)
 	}
-	root := s.roots[path]
-	if root == "" && err == nil {
-		root, err = s.cfg.Shared.rootOfCtx(s.goCtx(true), s.cfg.Env, dirOf(path))
+	if isFar {
+		s.lastFarImpAPI[ownerPkgID] = ""
+	} else {
+		s.lastImpAPI[ownerPkgID] = ""
+	}
+	var lives []liveJob
+	for _, m := range prep.metas {
+		if s.wgen[m.ID] != prep.gens[m.ID] {
+			continue
+		}
+		s.worker[m.ID] = byPkg[m.ID]
+		s.wdone[m.ID] = prep.gens[m.ID]
+		wv := map[string]int{}
+		for _, f := range m.Files {
+			if v, ok := prep.versions[f]; ok {
+				wv[f] = v
+			}
+		}
+		s.workerVer[m.ID] = wv
+		if s.anyOpen(m) {
+			j, err := s.planCheck(firstOpen(m, s.docs), true)
+			if errors.Is(err, errPaused) {
+				s.mu.Unlock()
+				return false
+			}
+			if err == nil {
+				s.pgen[m.ID]++
+				lives = append(lives, liveJob{m, j, s.pgen[m.ID]})
+				continue
+			}
+		}
+		s.publishPkg(m, nil)
 	}
 	s.mu.Unlock()
-	if err != nil {
-		return
+	for _, l := range lives {
+		if impCtx.Err() != nil || s.noBackground() {
+			return false
+		}
+		live, ok := s.runBg(l.job)
+		if !ok || impCtx.Err() != nil {
+			return false
+		}
+		s.mu.Lock()
+		if impCtx.Err() == nil && s.pgen[l.m.ID] == l.gen && s.wgen[l.m.ID] == prep.gens[l.m.ID] && !s.noBackground() && l.job.current(s) {
+			if l.job.c == nil {
+				s.storeCheck(l.job, live)
+			}
+			s.publishPkg(l.m, live)
+		}
+		s.mu.Unlock()
 	}
-	g, err := s.graphAtBg(root, "", nil, true)
-	if errors.Is(err, errPaused) {
-		return
+	return impCtx.Err() == nil && !s.noBackground()
+}
+
+// onImporterDone, when set (tests), is called when diagnoseImporters
+// finishes for path; ran is true when it checked importers, false when
+// skipped because the exported API did not change.
+var onImporterDone atomic.Pointer[func(path string, ran bool)]
+
+// diagnoseImporters checks closed workspace packages that import the package
+// of path, skipping when its exported API did not change since the last
+// check. Direct importers naming a changed declaration go first, at most
+// maxDirectImporters; far importers run only after a save, at most
+// maxFarImporters. It reports whether the check finished without being
+// cancelled or paused.
+func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bool) bool {
+	if impCtx.Err() != nil || s.noBackground() {
+		return false
+	}
+	goCtx := pauseCtx(impCtx, s.noBackground)
+	s.mu.Lock()
+	if impCtx.Err() != nil || s.noBackground() {
+		s.mu.Unlock()
+		return false
+	}
+	meta, err := s.metaAtCtx(goCtx, path, true)
+	if err != nil {
+		s.mu.Unlock()
+		return false
+	}
+	lastDirect, hasBase := s.lastImpAPI[meta.ID]
+	lastFar := s.lastFarImpAPI[meta.ID]
+	curSnap := make(map[string][]byte, len(meta.Files))
+	checkedSnap := make(map[string][]byte, len(meta.Files))
+	var baseSnap map[string][]byte
+	if !hasBase {
+		baseSnap = make(map[string][]byte, len(meta.Files))
+	}
+	for _, f := range meta.Files {
+		if d := s.docs[f]; d != nil {
+			curSnap[f] = d.text
+			checkedSnap[f] = d.impCheckedText
+			if !hasBase {
+				baseSnap[f] = d.impBaseline
+			}
+		}
+	}
+	root := s.roots[path]
+	s.mu.Unlock()
+
+	if !hasBase {
+		base := pkgExportedAPI(meta, snapSource(baseSnap))
+		s.mu.Lock()
+		if existing, ok := s.lastImpAPI[meta.ID]; ok {
+			lastDirect = existing
+			lastFar = s.lastFarImpAPI[meta.ID]
+		} else {
+			s.lastImpAPI[meta.ID] = base
+			s.lastFarImpAPI[meta.ID] = base
+			lastDirect, lastFar = base, base
+		}
+		s.mu.Unlock()
+	}
+	curAPI := pkgExportedAPI(meta, snapSource(curSnap))
+	needDirect := curAPI != lastDirect
+	needFar := saved && curAPI != lastFar
+	if !needDirect && !needFar {
+		if f := onImporterDone.Load(); f != nil {
+			(*f)(path, false)
+		}
+		return true
+	}
+
+	var names []string
+	if needDirect {
+		for _, f := range meta.Files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			cur, ok1 := curSnap[f]
+			old, ok2 := checkedSnap[f]
+			if ok1 && ok2 {
+				for _, n := range changedDecls(f, old, cur) {
+					if !slices.Contains(names, n) {
+						names = append(names, n)
+					}
+				}
+			}
+		}
+	}
+
+	if root == "" {
+		var err error
+		if root, err = s.cfg.Shared.rootOfCtx(goCtx, s.cfg.Env, dirOf(path)); err != nil {
+			return false
+		}
+	}
+	g, err := s.graphAtCtx(goCtx, root, "", nil, true)
+	if errors.Is(err, errPaused) || impCtx.Err() != nil {
+		return false
 	}
 	if err != nil {
 		s.cfg.Log("importers of %s: %v", path, err)
-		return
+		return false
 	}
 	if s.noBackground() {
-		return
+		return false
 	}
-	s.mu.Lock()
+
 	seen := map[string]bool{meta.ID: true}
-	var metas []*pkgMeta
-	var walk func(id string)
-	walk = func(id string) {
-		for _, r := range g.rdeps[id] {
+	direct := map[string]bool{}
+	var queue []string
+	for _, id := range g.byPath[meta.Path] {
+		seen[id] = true
+		rdeps := slices.Clone(g.rdeps[id])
+		slices.Sort(rdeps)
+		for _, r := range rdeps {
 			if seen[r] {
 				continue
 			}
 			seen[r] = true
-			if w := g.pkgs[r]; w != nil && w.main {
-				metas = append(metas, w.meta)
-			}
-			walk(r)
+			direct[r] = true
+			queue = append(queue, r)
 		}
 	}
-	for _, id := range g.byPath[meta.Path] {
-		walk(id)
+	var near, far []*pkgMeta
+	s.mu.Lock()
+	allOpen := func(m *pkgMeta) bool {
+		return len(m.Files) > 0 && !slices.ContainsFunc(m.Files, func(f string) bool { return s.docs[f] == nil })
 	}
-	direct := map[string]bool{}
-	for _, id := range g.byPath[meta.Path] {
-		for _, r := range g.rdeps[id] {
-			direct[r] = true
+	for head := 0; head < len(queue); head++ {
+		id := queue[head]
+		if w := g.pkgs[id]; w != nil && w.main && !allOpen(w.meta) {
+			if direct[id] {
+				near = append(near, w.meta)
+			} else {
+				far = append(far, w.meta)
+			}
+		}
+		rdeps := slices.Clone(g.rdeps[id])
+		slices.Sort(rdeps)
+		for _, r := range rdeps {
+			if seen[r] {
+				continue
+			}
+			seen[r] = true
+			queue = append(queue, r)
 		}
 	}
 	s.mu.Unlock()
-	if len(metas) == 0 {
-		return
-	}
-	s.cfg.Log("checking %d importers of %s", len(metas), meta.Path)
-	// The worker checks the direct importers first and publishes them, then
-	// the others: a package with hundreds of importers would otherwise hold
-	// back the errors of its callers until all of them are checked.
-	var near, far []*pkgMeta
-	for _, m := range metas {
-		if direct[m.ID] {
-			near = append(near, m)
-		} else {
-			far = append(far, m)
-		}
-	}
-	if len(near) == 0 {
-		near, far = far, nil
-	}
-	s.runWorker(near, func() {
-		if len(far) > 0 {
-			s.runWorker(far, nil)
-		}
-	})
-	// The type errors of the closed direct importers come from the daemon
-	// first: the worker is a new process that loads every export file
-	// before it checks. Its results, with the analyzers, replace these.
-	// The importers that name the declarations of the changed file go
-	// first: they are the ones a signature change breaks.
-	quick := byMentions(near, meta.Name, names)
-	n := 0
-	for _, m := range quick {
-		if !direct[m.ID] || n == quickImporters {
-			continue
-		}
-		n++
-		s.mu.Lock()
-		if s.noBackground() {
-			s.mu.Unlock()
-			return
-		}
-		if s.anyOpen(m) {
-			s.mu.Unlock()
-			continue // open importers have their live check
-		}
-		gen := s.wgen[m.ID]
-		r, err := s.getRealmCtx(s.goCtx(true))
-		if err != nil {
-			s.mu.Unlock()
-			return
-		}
-		docs := map[string][]byte{}
-		for p, d := range s.docs {
-			docs[p] = d.text
-		}
-		s.mu.Unlock()
-		release, ok := s.cfg.Shared.admitBg(s.bgCtx(), checkWeight(m))
-		if !ok {
-			return
-		}
-		t0 := time.Now()
-		c, ok := func() (*checked, bool) {
-			defer release()
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			if s.noBackground() {
-				return nil, false
+
+	if needDirect {
+		if len(near) > 0 {
+			slices.SortFunc(near, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
+			near = byMentions(near, meta.Name, names)
+			if len(near) > maxDirectImporters {
+				near = near[:maxDirectImporters]
 			}
-			c := checkCtx(s.goCtx(true), r, m, func(p string) ([]byte, bool) {
-				if t, ok := docs[p]; ok {
-					return t, true
+			s.cfg.Log("checking %d direct importers of %s", len(near), meta.Path)
+			prep, ok := s.prepareImporterWorker(impCtx, near)
+			if !ok {
+				return false
+			}
+			workerDone := make(chan struct{})
+			nearOK := false
+			go func() {
+				defer close(workerDone)
+				defer s.guard("importer worker of " + near[0].ID)
+				nearOK = s.execImporterWorker(impCtx, prep, meta.ID, false)
+			}()
+			// The type errors of the closed direct importers come from the
+			// daemon first: the worker is a new process that loads every
+			// export file before it checks. Its results, with the analyzers,
+			// replace these.
+			n := 0
+			for _, m := range near {
+				if n == quickImporters || impCtx.Err() != nil {
+					break
 				}
-				b, err := os.ReadFile(p)
-				return b, err == nil
-			}, nil, true)
-			if c.paused {
-				return nil, false // a pause came in the check: its errors may be wrong
-			}
-			return c, true
-		}()
-		if !ok {
-			return
-		}
-		tm := c.timing
-		s.cfg.Log("importer %s in %v: parse %v, go list %v, type check %v, %d errors", m.ID, time.Since(t0), tm.parse, tm.list, tm.check, len(c.diags))
-		s.mu.Lock()
-		if s.wgen[m.ID] == gen && s.wdone[m.ID] != gen {
-			byFile := map[string][]diag{}
-			for _, f := range m.Files {
-				byFile[f] = append(byFile[f], c.diags[f]...)
-				for _, d := range s.worker[m.ID][f] {
-					if d.Severity != 0 {
-						byFile[f] = append(byFile[f], d) // analyzers: the file did not change
+				n++
+				s.mu.Lock()
+				if impCtx.Err() != nil || s.noBackground() {
+					s.mu.Unlock()
+					break
+				}
+				if s.anyOpen(m) {
+					s.mu.Unlock()
+					continue // open importers have their live check
+				}
+				gen := s.wgen[m.ID]
+				r, err := s.getRealmCtx(goCtx)
+				if err != nil {
+					s.mu.Unlock()
+					break
+				}
+				docs := make(map[string][]byte, len(s.docs))
+				for p, d := range s.docs {
+					docs[p] = d.text
+				}
+				s.mu.Unlock()
+				release, ok := s.cfg.Shared.admitBg(impCtx, checkWeight(m))
+				if !ok {
+					break
+				}
+				t0 := time.Now()
+				c, ok := func() (*checked, bool) {
+					defer release()
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					if impCtx.Err() != nil || s.noBackground() {
+						return nil, false
 					}
+					c := checkCtx(goCtx, r, m, func(p string) ([]byte, bool) {
+						if t, ok := docs[p]; ok {
+							return t, true
+						}
+						b, err := os.ReadFile(p)
+						return b, err == nil
+					}, nil, true)
+					if c.paused {
+						return nil, false
+					}
+					return c, true
+				}()
+				if !ok {
+					break
 				}
+				tm := c.timing
+				s.cfg.Log("importer %s in %v: parse %v, go list %v, type check %v, %d errors", m.ID, time.Since(t0), tm.parse, tm.list, tm.check, len(c.diags))
+				s.mu.Lock()
+				if impCtx.Err() == nil && !s.noBackground() && s.wgen[m.ID] == gen && s.wdone[m.ID] != gen {
+					s.lastImpAPI[meta.ID] = ""
+					byFile := map[string][]diag{}
+					for _, f := range m.Files {
+						byFile[f] = append(byFile[f], c.diags[f]...)
+						for _, d := range s.worker[m.ID][f] {
+							if d.Severity != 0 {
+								byFile[f] = append(byFile[f], d) // analyzers: the file did not change
+							}
+						}
+					}
+					s.worker[m.ID] = byFile
+					s.publishPkg(m, nil)
+				}
+				s.mu.Unlock()
 			}
-			s.worker[m.ID] = byFile
-			s.publishPkg(m, nil)
+			<-workerDone
+			if impCtx.Err() != nil || s.noBackground() || !nearOK {
+				return false
+			}
+		}
+		s.mu.Lock()
+		if impCtx.Err() != nil || s.noBackground() {
+			s.mu.Unlock()
+			return false
+		}
+		s.lastImpAPI[meta.ID] = curAPI
+		for f, text := range curSnap {
+			if d := s.docs[f]; d != nil {
+				d.impCheckedText = text
+			}
 		}
 		s.mu.Unlock()
 	}
+
+	if needFar {
+		if impCtx.Err() != nil || s.noBackground() {
+			return false
+		}
+		if len(far) > maxFarImporters {
+			far = far[:maxFarImporters]
+		}
+		if len(far) > 0 {
+			s.cfg.Log("checking %d far importers of %s", len(far), meta.Path)
+			prep, ok := s.prepareImporterWorker(impCtx, far)
+			if !ok {
+				return false
+			}
+			if !s.execImporterWorker(impCtx, prep, meta.ID, true) {
+				return false
+			}
+		}
+		s.mu.Lock()
+		if impCtx.Err() != nil || s.noBackground() {
+			s.mu.Unlock()
+			return false
+		}
+		s.lastFarImpAPI[meta.ID] = curAPI
+		s.mu.Unlock()
+	}
+	if f := onImporterDone.Load(); f != nil {
+		(*f)(path, true)
+	}
+	return true
 }
 
 // exportedDecls returns the source of the exported top-level declarations
-// of a Go file by name (functions without their bodies, not methods).
+// and exported methods of a Go file by name (functions without their bodies).
 func exportedDecls(path string, text []byte) map[string]string {
 	out := map[string]string{}
 	fset := token.NewFileSet()
@@ -2099,12 +2546,16 @@ func exportedDecls(path string, text []byte) map[string]string {
 	for _, d := range af.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			if d.Recv == nil && d.Name.IsExported() {
+			if d.Name.IsExported() {
 				end := d.End()
 				if d.Body != nil {
 					end = d.Body.Lbrace
 				}
-				out[d.Name.Name] = src(d.Pos(), end)
+				if d.Recv == nil {
+					out[d.Name.Name] = src(d.Pos(), end)
+				} else if rn := recvBaseName(d.Recv); rn != "" && ast.IsExported(rn) {
+					out[rn+"."+d.Name.Name] = src(d.Pos(), end)
+				}
 			}
 		case *ast.GenDecl:
 			for _, sp := range d.Specs {
@@ -2127,22 +2578,29 @@ func exportedDecls(path string, text []byte) map[string]string {
 }
 
 // changedDecls returns the exported names whose declarations differ between
-// two versions of a file, added and removed ones included.
+// two versions of a file, added and removed ones included. For a changed
+// method on an exported type T, T is returned so callers naming pkg.T match.
 func changedDecls(path string, old, new []byte) []string {
 	a, b := exportedDecls(path, old), exportedDecls(path, new)
 	var out []string
+	add := func(n string) {
+		if recv, _, ok := strings.Cut(n, "."); ok {
+			n = recv
+		}
+		out = append(out, n)
+	}
 	for n, s := range a {
 		if b[n] != s {
-			out = append(out, n)
+			add(n)
 		}
 	}
 	for n := range b {
 		if _, ok := a[n]; !ok {
-			out = append(out, n)
+			add(n)
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // byMentions orders metas by the number of their files that name pkg.N for

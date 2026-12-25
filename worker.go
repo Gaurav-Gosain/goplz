@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"time"
 )
 
 // CheckRequest asks for a whole-package check of the package of File.
@@ -103,6 +104,9 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 	// The same inputs: the kept result, with no type check. Only a check
 	// with a listing from the daemon is kept: without one the realm reads
 	// unsaved documents through a go command overlay, past the snapshot.
+	if err := ctx.Err(); err != nil {
+		return CheckResult{}, err
+	}
 	keyed := req.Exports != nil
 	var key string
 	if keyed {
@@ -116,13 +120,19 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 		if res, ok := lookupCheck(ctx, r, snap, dirs, key); ok {
 			return res, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return CheckResult{}, err
+		}
 		r.rec = &inputRec{in: map[string]string{}}
 		snap.rec = r.rec
 	}
 	res := CheckResult{Package: metas[0].ID}
 	for _, meta := range metas {
+		if err := ctx.Err(); err != nil {
+			return CheckResult{}, err
+		}
 		c := r.checkLocked(ctx, meta, src, true)
-		if c.paused {
+		if c.paused || ctx.Err() != nil {
 			return CheckResult{}, errPaused // its errors may be wrong
 		}
 		var ds []diag
@@ -130,6 +140,9 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 			ds = append(ds, c.diags[f]...)
 		}
 		if len(ds) == 0 {
+			if err := ctx.Err(); err != nil {
+				return CheckResult{}, err
+			}
 			// Analyzers run on packages that type check, as gopls's do.
 			c.readFile = snap.readFile
 			ds = append(ds, analyze(c)...)
@@ -144,6 +157,9 @@ func RunCheck(req CheckRequest) (CheckResult, error) {
 			ds[i].Pkg = meta.ID
 		}
 		res.Diags = append(res.Diags, ds...)
+	}
+	if err := ctx.Err(); err != nil {
+		return CheckResult{}, err
 	}
 	// Kept only when every input was read whole and stayed the same in
 	// the check.
@@ -168,16 +184,28 @@ func ServeCheck(in io.Reader, out io.Writer) error {
 }
 
 // ExecWorker returns a Worker that runs argv as a child process speaking
-// ServeCheck.
+// ServeCheck. Cancelling req.ctx stops the child process.
 func ExecWorker(argv []string) func(CheckRequest) (CheckResult, error) {
 	return func(req CheckRequest) (CheckResult, error) {
-		cmd := exec.Command(argv[0], argv[1:]...)
+		ctx := req.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := ctx.Err(); err != nil {
+			return CheckResult{}, err
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		setProcGroup(cmd)
+		cmd.WaitDelay = 5 * time.Second
 		in, _ := json.Marshal(req)
 		cmd.Stdin = bytes.NewReader(in)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		cmd.Env = slices.Clone(req.Env)
 		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return CheckResult{}, ctx.Err()
+			}
 			return CheckResult{}, fmt.Errorf("%v: %s", err, errb.String())
 		}
 		var res CheckResult

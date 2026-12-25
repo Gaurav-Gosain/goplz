@@ -367,6 +367,9 @@ func (im *importer) Import(path string) (*types.Package, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return im.r.loadCtx(ctx, im.meta.Dir, id, im.sources)
 }
 
@@ -376,6 +379,9 @@ func (r *realm) load(dir, path string, sources map[string]bool) (*types.Package,
 
 // loadCtx is load for the work of ctx (goCmdCtx).
 func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[string]bool) (*types.Package, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if r.read[path] {
 		return r.pkgs[path], nil
 	}
@@ -465,9 +471,9 @@ func (r *realm) loadCtx(ctx context.Context, dir, path string, sources map[strin
 		}
 	}, FakeImportC: true, Sizes: r.sizes, IgnoreFuncBodies: true}
 	p, _ := conf.Check(path, fset, files, nil)
-	if refusedIn(ctx) {
-		// A listing that it needed was refused in a pause: its errors may
-		// be wrong. The realm keeps nothing of it.
+	if refusedIn(ctx) || ctx.Err() != nil {
+		// A listing that it needed was refused in a pause, or the check was
+		// cancelled: its errors may be wrong. The realm keeps nothing of it.
 		return p, nil
 	}
 	if old := r.pkgs[path]; old != nil && old != p {
@@ -665,7 +671,7 @@ func check(r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full
 func checkCtx(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies map[string]bool, full bool) *checked {
 	ctx, refused := refusalScope(ctx)
 	c := check1(ctx, r, meta, src, bodies, full)
-	c.paused = refused()
+	c.paused = refused() || ctx.Err() != nil
 	return c
 }
 
@@ -680,6 +686,9 @@ func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies
 	var files []*ast.File
 	var imports []string
 	for _, path := range meta.Files {
+		if ctx.Err() != nil {
+			return c
+		}
 		text, ok := src(path)
 		if !ok {
 			continue
@@ -724,8 +733,17 @@ func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies
 	if f := onParsed.Load(); f != nil {
 		(*f)(meta)
 	}
+	if ctx.Err() != nil {
+		return c
+	}
 	r.ensureUnlocked(ctx, meta.Dir, imports)
+	if ctx.Err() != nil {
+		return c
+	}
 	r.prefetchCtx(ctx, imports)
+	if ctx.Err() != nil {
+		return c
+	}
 	c.timing.list = time.Since(tParse)
 	c.info = &types.Info{
 		Defs:       map[*ast.Ident]types.Object{},

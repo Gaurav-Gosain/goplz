@@ -220,6 +220,8 @@ func (s *server) resync() {
 	}
 	s.metas = map[string]*pkgMeta{}
 	s.cache = nil
+	s.cancelImportersLocked()
+	s.impQueue = map[string]bool{}
 	for id := range s.wgen {
 		s.wgen[id]++
 	}

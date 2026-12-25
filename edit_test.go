@@ -33,7 +33,7 @@ func TestSignatureChange(t *testing.T) {
 		"b/b.go": bSrc,
 		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
 	})
-	c := startServer(t, env)
+	c := startServerWith(t, Config{Env: env, importerAfter: func() time.Duration { return 50 * time.Millisecond }})
 	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	aFile, bFile, cFile := filepath.Join(dir, "a", "a.go"), filepath.Join(dir, "b", "b.go"), filepath.Join(dir, "c", "c.go")
 	// The workspace graph (references build it), so importers can be found.
@@ -74,7 +74,7 @@ func TestClosedImporterBeforeWorker(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	c := startServerWith(t, Config{Env: env, Worker: func(req CheckRequest) (CheckResult, error) {
+	c := startServerWith(t, Config{Env: env, importerAfter: func() time.Duration { return 50 * time.Millisecond }, Worker: func(req CheckRequest) (CheckResult, error) {
 		<-release
 		return RunCheck(req)
 	}})
@@ -221,7 +221,7 @@ func TestClosedImporterThatNamesTheChange(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	c := startServerWith(t, Config{Env: env, Worker: func(req CheckRequest) (CheckResult, error) {
+	c := startServerWith(t, Config{Env: env, importerAfter: func() time.Duration { return 50 * time.Millisecond }, Worker: func(req CheckRequest) (CheckResult, error) {
 		<-release
 		return RunCheck(req)
 	}})

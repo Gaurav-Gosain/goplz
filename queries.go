@@ -2,6 +2,7 @@ package goplz
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,6 +152,11 @@ func (s *server) graphAt(root, overlay string, dirty map[string][]byte) (*graph,
 // graphAtBg is graphAt; for background work (bg) it returns errPaused in
 // place of a go list while the daemon is paused.
 func (s *server) graphAtBg(root, overlay string, dirty map[string][]byte, bg bool) (*graph, error) {
+	return s.graphAtCtx(s.goCtx(bg), root, overlay, dirty, bg)
+}
+
+// graphAtCtx is graphAtBg with ctx for any go list it starts.
+func (s *server) graphAtCtx(ctx context.Context, root, overlay string, dirty map[string][]byte, bg bool) (*graph, error) {
 	si := s.index()
 	k := root + "\x00" + envKey(s.cfg.Env)
 	si.mu.Lock()
@@ -164,12 +170,15 @@ func (s *server) graphAtBg(root, overlay string, dirty map[string][]byte, bg boo
 	if g := s.cheapGraph(root, dirty); g != nil {
 		return g, nil
 	}
+	if ctx.Err() != nil {
+		return nil, errStopped
+	}
 	if bg && s.noBackground() {
 		return nil, errPaused
 	}
 	env := envKey(s.cfg.Env)
 	born := time.Now()
-	g, err := loadGraphCtx(s.goCtx(bg), s.cfg.Env, root, overlay)
+	g, err := loadGraphCtx(ctx, s.cfg.Env, root, overlay)
 	if err != nil {
 		return nil, err
 	}

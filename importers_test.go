@@ -1,0 +1,711 @@
+package goplz
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPkgExportedAPI(t *testing.T) {
+	hash := func(files map[string]string) string {
+		var paths []string
+		for k := range files {
+			paths = append(paths, k)
+		}
+		meta := &pkgMeta{ID: "example.com/m/a", Path: "example.com/m/a", Files: paths}
+		return pkgExportedAPI(meta, func(p string) ([]byte, bool) {
+			s, ok := files[p]
+			return []byte(s), ok
+		})
+	}
+
+	base := map[string]string{
+		"a.go": `package a
+
+import "fmt"
+
+type Exported struct {
+	N int
+}
+
+func F(x int) int {
+	fmt.Println(x)
+	return helper(x)
+}
+
+func helper(x int) int { return x + 1 }
+
+type internal struct{ v int }
+
+const (
+	a0 = iota
+	C1
+)
+`,
+	}
+	h0 := hash(base)
+
+	// Changes that do NOT change the exported API.
+	same := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			"body and comment",
+			map[string]string{
+				"a.go": `package a
+
+import "fmt"
+
+// Exported doc.
+type Exported struct {
+	N int
+}
+
+func F(x int) int {
+	// changed body
+	fmt.Printf("%d\n", x+2)
+	return x * 2
+}
+
+func helper(x int) int { return x + 1 }
+
+type internal struct{ v int }
+
+const (
+	a0 = iota
+	C1
+)
+`,
+			},
+		},
+		{
+			"unexported helper signature and new unexported decls",
+			map[string]string{
+				"a.go": `package a
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Exported struct {
+	N int
+}
+
+func F(x int) int {
+	fmt.Println(strings.Repeat("x", x))
+	return 0
+}
+
+func helper(x, y string) (string, error) { return x + y, nil }
+func extraHelper() int { return 42 }
+
+type internal struct{ a, b string }
+func (internal) m() {}
+
+var debugFlag = true
+
+const (
+	a0 = iota
+	C1
+)
+`,
+			},
+		},
+		{
+			"test file added",
+			map[string]string{
+				"a.go":      base["a.go"],
+				"a_test.go": "package a\n\nfunc TestExportedName() {}\n",
+			},
+		},
+	}
+	for _, tc := range same {
+		if got := hash(tc.files); got != h0 {
+			t.Errorf("%s: exported API hash changed (%s != %s)", tc.name, got, h0)
+		}
+	}
+
+	// Changes that DO change the exported API.
+	differ := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			"exported func signature",
+			map[string]string{
+				"a.go": strings.Replace(base["a.go"], "func F(x int) int", "func F(x int) string", 1),
+			},
+		},
+		{
+			"exported struct field",
+			map[string]string{
+				"a.go": strings.Replace(base["a.go"], "N int", "N int64", 1),
+			},
+		},
+		{
+			"iota const shift",
+			map[string]string{
+				"a.go": strings.Replace(base["a.go"], "a0 = iota", "a0 = iota\n\ta1", 1),
+			},
+		},
+		{
+			"exported method added",
+			map[string]string{
+				"a.go": base["a.go"] + "\nfunc (Exported) M() {}\n",
+			},
+		},
+	}
+	for _, tc := range differ {
+		if got := hash(tc.files); got == h0 {
+			t.Errorf("%s: exported API hash did not change", tc.name)
+		}
+	}
+
+	// Unexported type embedded in exported type, and unexported func in exported var.
+	embed1 := hash(map[string]string{
+		"a.go": "package a\n\ntype u struct{ X int }\ntype E struct{ u }\nvar V = mk()\nfunc mk() int { return 1 }\n",
+	})
+	embed2 := hash(map[string]string{
+		"a.go": "package a\n\ntype u struct{ X string }\ntype E struct{ u }\nvar V = mk()\nfunc mk() int { return 1 }\n",
+	})
+	embed3 := hash(map[string]string{
+		"a.go": "package a\n\ntype u struct{ X int }\ntype E struct{ u }\nvar V = mk()\nfunc mk() string { return \"\" }\n",
+	})
+	if embed1 == embed2 {
+		t.Error("changing embedded unexported type did not change exported API hash")
+	}
+	if embed1 == embed3 {
+		t.Error("changing unexported func referenced by exported var did not change exported API hash")
+	}
+
+	// Import path changed for a type used in exported signature.
+	imp1 := hash(map[string]string{
+		"a.go": "package a\n\nimport foo \"example.com/v1/foo\"\n\nfunc F() foo.T { return foo.T{} }\n",
+	})
+	imp2 := hash(map[string]string{
+		"a.go": "package a\n\nimport foo \"example.com/v2/foo\"\n\nfunc F() foo.T { return foo.T{} }\n",
+	})
+	if imp1 == imp2 {
+		t.Error("changing import path used by exported signature did not change exported API hash")
+	}
+}
+
+// TestImporterQuietDelayAndCancel verifies:
+// - default importerQuiet is 30 s, so closed importers do not run right after
+//   an edit while the edited package, open importers, and hover stay fast;
+// - a new edit cancels a running importer worker and drops its stale result;
+// - ExecWorker stops its child process when req.ctx is cancelled.
+func TestImporterQuietDelayAndCancel(t *testing.T) {
+	if importerQuiet != 30*time.Second {
+		t.Fatalf("importerQuiet = %v, want 30s", importerQuiet)
+	}
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n"
+	aNew := "package a\n\nfunc F() string { return \"x\" }\n"
+	aNew2 := "package a\n\nfunc F() bool { return true }\n"
+	bSrc := "package b\n\nimport \"example.com/m/a\"\n\nvar X = a.F() + 1\n"
+	cSrc := "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"b/b.go": bSrc,
+		"c/c.go": cSrc,
+	})
+	aFile := filepath.Join(dir, "a", "a.go")
+	bFile := filepath.Join(dir, "b", "b.go")
+	cFile := filepath.Join(dir, "c", "c.go")
+
+	// Part 1: Default 30 s quiet delay keeps edited package, open files, and
+	// hover fast while not checking closed importers immediately.
+	editedWorkerDone := make(chan struct{}, 10)
+	var closedWorkerRuns atomic.Int32
+	c1 := startServerWith(t, Config{
+		Env: env,
+		Worker: func(req CheckRequest) (CheckResult, error) {
+			for _, m := range req.Pkgs {
+				if m.Path == "example.com/m/c" {
+					closedWorkerRuns.Add(1)
+				}
+			}
+			res, err := RunCheck(req)
+			for _, m := range req.Pkgs {
+				if m.Path == "example.com/m/a" {
+					select {
+					case editedWorkerDone <- struct{}{}:
+					default:
+					}
+				}
+			}
+			return res, err
+		},
+	})
+	c1.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c1.call("workspace/symbol", map[string]any{"query": "F"})
+	c1.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c1.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(bFile), "languageId": "go", "version": 1, "text": bSrc}})
+	c1.waitDiags(bFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+	<-editedWorkerDone // drain initial didOpen worker
+
+	c1.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	// Open importer updates promptly.
+	c1.waitDiags(bFile, func(ds []map[string]any) bool { return hasMsg(ds, "mismatched types string and untyped int") })
+	// Edited package worker runs promptly.
+	select {
+	case <-editedWorkerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("edited package worker did not run promptly")
+	}
+	// Hover stays fast.
+	var hv struct{ Contents struct{ Value string } }
+	_ = json.Unmarshal(c1.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}, "position": find(t, aNew, "F", 0, 0)}), &hv)
+	if !strings.Contains(hv.Contents.Value, "func F() string") {
+		t.Errorf("hover of F: %q", hv.Contents.Value)
+	}
+	if n := closedWorkerRuns.Load(); n != 0 {
+		t.Errorf("closed importer worker ran %d times before 30 s quiet delay, want 0", n)
+	}
+	c1.mu.Lock()
+	_, cPublished := c1.diags[cFile]
+	c1.mu.Unlock()
+	if cPublished {
+		t.Error("closed importer diagnostics published before 30 s quiet delay")
+	}
+
+	// Part 2: A new edit cancels a running importer worker via req.ctx and
+	// drops its stale diagnostics.
+	impStarted := make(chan struct{}, 1)
+	impCancelled := make(chan struct{}, 1)
+	var firstImp atomic.Bool
+	c2 := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return 30 * time.Millisecond },
+		Worker: func(req CheckRequest) (CheckResult, error) {
+			for _, m := range req.Pkgs {
+				if m.Path == "example.com/m/c" && firstImp.CompareAndSwap(false, true) {
+					impStarted <- struct{}{}
+					<-req.ctx.Done()
+					impCancelled <- struct{}{}
+					// Return a stale sentinel error even though cancelled;
+					// the server must drop it.
+					return CheckResult{Package: m.ID, Diags: []diag{{File: cFile, Line: 4, Col: 1, Msg: "stale cancelled worker", Source: "vet"}}}, nil
+				}
+			}
+			return RunCheck(req)
+		},
+	})
+	c2.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c2.call("workspace/symbol", map[string]any{"query": "F"})
+	c2.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c2.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	select {
+	case <-impStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("importer worker did not start\n%s", goroutines())
+	}
+	// Send a new edit while the importer worker is running.
+	c2.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
+		"contentChanges": []any{map[string]any{"text": aNew2}}})
+	select {
+	case <-impCancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("new edit did not cancel running importer worker\n%s", goroutines())
+	}
+	// Wait for the new edit's diagnostics on cFile (type bool), then verify
+	// stale diagnostics from the cancelled worker never appeared.
+	c2.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "bool") })
+	c2.mu.Lock()
+	for _, pub := range c2.history[cFile] {
+		if hasMsg(pub, "stale cancelled worker") {
+			t.Error("stale diagnostics from cancelled importer worker were published")
+		}
+	}
+	c2.mu.Unlock()
+
+	// Part 3: ExecWorker kills a running child process when req.ctx cancels.
+	marker := filepath.Join(t.TempDir(), "started")
+	w := ExecWorker([]string{"sh", "-c", "touch \"$1\"; exec sleep 60", "_", marker})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := w(CheckRequest{ctx: ctx})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("child worker process did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("cancelled ExecWorker returned nil error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ExecWorker did not stop child process after ctx cancel")
+	}
+}
+
+// TestImporterSkipsUnchangedExportedAPI verifies that closed importer checks
+// are skipped when the exported API did not change since the last check:
+// - unexported declaration change;
+// - exported change reverted before the check runs.
+func TestImporterSkipsUnchangedExportedAPI(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return helper() }\n\nfunc helper() int { return 1 }\n"
+	aUnexp := "package a\n\nfunc F() int { return 1 }\n\nfunc helper(x int) int { return x }\n"
+	aBroken := "package a\n\nfunc F() string { return \"x\" }\n\nfunc helper() int { return 1 }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
+	})
+	aFile := filepath.Join(dir, "a", "a.go")
+
+	var impWorkerRuns atomic.Int32
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	var delayNs atomic.Int64
+	delayNs.Store(int64(30 * time.Millisecond))
+	c := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return time.Duration(delayNs.Load()) },
+		Worker: func(req CheckRequest) (CheckResult, error) {
+			for _, m := range req.Pkgs {
+				if m.Path == "example.com/m/c" {
+					impWorkerRuns.Add(1)
+				}
+			}
+			return RunCheck(req)
+		},
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.call("workspace/symbol", map[string]any{"query": "F"})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	// 1. Unexported declaration edit: declHash changes, exported API does not.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aUnexp}}})
+	select {
+	case ran := <-doneCh:
+		if ran {
+			t.Error("importers ran for unexported declaration change, want skipped")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("diagnoseImporters did not finish\n%s", goroutines())
+	}
+	if n := impWorkerRuns.Load(); n != 0 {
+		t.Errorf("importer worker ran %d times for unexported change, want 0", n)
+	}
+
+	// 2. Exported API edit reverted before the quiet window elapses: skipped.
+	delayNs.Store(int64(time.Hour))
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
+		"contentChanges": []any{map[string]any{"text": aBroken}}})
+	// Sync via a request so edit 3 is processed before switching delay back.
+	c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	delayNs.Store(int64(30 * time.Millisecond))
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 4},
+		"contentChanges": []any{map[string]any{"text": aOld}}})
+	select {
+	case ran := <-doneCh:
+		if ran {
+			t.Error("importers ran after reverting exported API change, want skipped")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("diagnoseImporters did not finish after revert\n%s", goroutines())
+	}
+	if n := impWorkerRuns.Load(); n != 0 {
+		t.Errorf("importer worker ran %d times after revert, want 0", n)
+	}
+}
+
+// TestImporterDirectAndFarLimits verifies:
+// - direct importers naming a changed declaration go first, capped at 10;
+// - far importers do not run before save;
+// - after a save, far importers run and are capped at 20, while direct
+//   importers are not re-checked when the exported API did not change.
+func TestImporterDirectAndFarLimits(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n\nfunc G() int { return 2 }\n"
+	aNew := "package a\n\nfunc F() string { return \"x\" }\n\nfunc G() int { return 2 }\n"
+	tree := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+	}
+	for i := range 15 {
+		p := fmt.Sprintf("d%02d", i)
+		call := "a.G()"
+		if i >= 12 {
+			call = "a.F()" // d12, d13, d14 name the changed declaration F
+		}
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V = %s\n", p, call)
+	}
+	for i := range 25 {
+		p := fmt.Sprintf("f%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/d00\"\n\nvar W = d00.V\n", p)
+	}
+	dir := writeTree(t, tree)
+	aFile := filepath.Join(dir, "a", "a.go")
+
+	batchCh := make(chan []string, 10)
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	c := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return 30 * time.Millisecond },
+		Worker: func(req CheckRequest) (CheckResult, error) {
+			var paths []string
+			for _, m := range req.Pkgs {
+				if m.Path != "example.com/m/a" {
+					paths = append(paths, m.Path)
+				}
+			}
+			if len(paths) > 0 {
+				batchCh <- paths
+			}
+			return CheckResult{Package: req.Pkgs[0].ID}, nil
+		},
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.call("workspace/symbol", map[string]any{"query": "F"})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	// Unsaved edit: only direct importers (at most 10), naming F first.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	select {
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("direct importers were skipped after exported API change")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("direct importer check did not finish\n%s", goroutines())
+	}
+	var directBatch []string
+	select {
+	case directBatch = <-batchCh:
+	default:
+		t.Fatal("no direct importer worker batch ran")
+	}
+	if len(directBatch) != maxDirectImporters {
+		t.Errorf("direct importer batch has %d packages, want %d: %v", len(directBatch), maxDirectImporters, directBatch)
+	}
+	for _, want := range []string{"example.com/m/d12", "example.com/m/d13", "example.com/m/d14"} {
+		if !slices.Contains(directBatch, want) {
+			t.Errorf("direct batch %v missing importer %s that names a.F", directBatch, want)
+		}
+	}
+	for _, p := range directBatch {
+		if strings.HasPrefix(p, "example.com/m/f") {
+			t.Errorf("far importer %s ran before save", p)
+		}
+	}
+	select {
+	case extra := <-batchCh:
+		t.Errorf("unexpected second batch before save: %v", extra)
+	default:
+	}
+
+	// Write the edited file and send didSave: far importers run (at most 20),
+	// direct importers are not re-checked.
+	if err := os.WriteFile(aFile, []byte(aNew), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.notify("textDocument/didSave", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	select {
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("far importers were skipped after save")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("far importer check did not finish after save\n%s", goroutines())
+	}
+	var farBatch []string
+	select {
+	case farBatch = <-batchCh:
+	default:
+		t.Fatal("no far importer worker batch ran after save")
+	}
+	if len(farBatch) != maxFarImporters {
+		t.Errorf("far importer batch has %d packages, want %d: %v", len(farBatch), maxFarImporters, farBatch)
+	}
+	for _, p := range farBatch {
+		if !strings.HasPrefix(p, "example.com/m/f") {
+			t.Errorf("non-far package %s ran in post-save batch: %v", p, farBatch)
+		}
+	}
+	select {
+	case extra := <-batchCh:
+		t.Errorf("unexpected extra batch after save: %v", extra)
+	default:
+	}
+}
+
+// TestImporterOneAtATimeAcrossDaemon verifies that at most one importer run
+// executes at a time across all sessions sharing a daemon, while another
+// session's hover and edited-package check are not blocked.
+func TestImporterOneAtATimeAcrossDaemon(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n"
+	aNew := "package a\n\nfunc F() string { return \"x\" }\n"
+	cSrc := "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n"
+	dir1 := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": cSrc,
+	})
+	dir2 := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": cSrc,
+	})
+	a1 := filepath.Join(dir1, "a", "a.go")
+	a2 := filepath.Join(dir2, "a", "a.go")
+
+	sh := NewShared()
+	var mu sync.Mutex
+	var active, peak int
+	entered1 := make(chan struct{}, 1)
+	entered2 := make(chan struct{}, 1)
+	release1 := make(chan struct{})
+	var relOnce sync.Once
+	t.Cleanup(func() { relOnce.Do(func() { close(release1) }) })
+	edited2Done := make(chan struct{}, 10)
+
+	makeWorker := func(session int) func(CheckRequest) (CheckResult, error) {
+		return func(req CheckRequest) (CheckResult, error) {
+			isImp := false
+			isEdited := false
+			for _, m := range req.Pkgs {
+				if m.Path == "example.com/m/c" {
+					isImp = true
+				}
+				if m.Path == "example.com/m/a" {
+					isEdited = true
+				}
+			}
+			if isImp {
+				mu.Lock()
+				active++
+				if active > peak {
+					peak = active
+				}
+				mu.Unlock()
+				defer func() {
+					mu.Lock()
+					active--
+					mu.Unlock()
+				}()
+				if session == 1 {
+					select {
+					case entered1 <- struct{}{}:
+					default:
+					}
+					<-release1
+				} else {
+					select {
+					case entered2 <- struct{}{}:
+					default:
+					}
+				}
+			}
+			res, err := RunCheck(req)
+			if isEdited && session == 2 {
+				select {
+				case edited2Done <- struct{}{}:
+				default:
+				}
+			}
+			return res, err
+		}
+	}
+
+	s1 := startServerWith(t, Config{Env: env, Shared: sh, importerAfter: func() time.Duration { return 30 * time.Millisecond }, Worker: makeWorker(1)})
+	s2 := startServerWith(t, Config{Env: env, Shared: sh, importerAfter: func() time.Duration { return 30 * time.Millisecond }, Worker: makeWorker(2)})
+	s1.call("initialize", map[string]any{"rootUri": pathURI(dir1), "capabilities": map[string]any{}})
+	s2.call("initialize", map[string]any{"rootUri": pathURI(dir2), "capabilities": map[string]any{}})
+	s1.call("workspace/symbol", map[string]any{"query": "F"})
+	s2.call("workspace/symbol", map[string]any{"query": "F"})
+	s1.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(a1), "languageId": "go", "version": 1, "text": aOld}})
+	s2.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(a2), "languageId": "go", "version": 1, "text": aOld}})
+	<-edited2Done // drain s2 initial didOpen worker
+
+	// Start session 1's importer run and hold it.
+	s1.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(a1), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	select {
+	case <-entered1:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("session 1 importer worker did not start\n%s", goroutines())
+	}
+
+	// Trigger session 2's edit while session 1 holds the daemon importer slot.
+	s2.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(a2), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aNew}}})
+	// Session 2's hover and edited-package worker must NOT be blocked.
+	var hv struct{ Contents struct{ Value string } }
+	_ = json.Unmarshal(s2.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": pathURI(a2)}, "position": find(t, aNew, "F", 0, 0)}), &hv)
+	if !strings.Contains(hv.Contents.Value, "func F() string") {
+		t.Errorf("session 2 hover while session 1 runs importers: %q", hv.Contents.Value)
+	}
+	select {
+	case <-edited2Done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("session 2 edited package worker blocked by session 1 importer run\n%s", goroutines())
+	}
+	// Session 2's importer run must still be waiting while session 1 holds the slot.
+	select {
+	case <-entered2:
+		t.Fatal("session 2 importer run started while session 1 held the daemon importer slot")
+	default:
+	}
+
+	// Release session 1; session 2's importer run now runs.
+	relOnce.Do(func() { close(release1) })
+	select {
+	case <-entered2:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("session 2 importer worker did not run after session 1 finished\n%s", goroutines())
+	}
+	mu.Lock()
+	gotPeak := peak
+	mu.Unlock()
+	if gotPeak != 1 {
+		t.Errorf("peak concurrent importer runs across daemon = %d, want 1", gotPeak)
+	}
+}

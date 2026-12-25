@@ -121,3 +121,9 @@ func (sh *Shared) admitBg(ctx context.Context, weight int) (release func(), ok b
 func (sh *Shared) admitWorker(ctx context.Context) (release func(), ok bool) {
 	return sh.workers.acquire(ctx, 1, maxWorkers)
 }
+
+// admitImporter waits for the daemon's single importer slot: only one
+// importer run runs at a time across all sessions.
+func (sh *Shared) admitImporter(ctx context.Context) (release func(), ok bool) {
+	return sh.importers.acquire(ctx, 1, 1)
+}
