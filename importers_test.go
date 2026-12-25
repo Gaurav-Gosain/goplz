@@ -964,3 +964,55 @@ func TestImporterSurvivesResync(t *testing.T) {
 	}
 	c.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
 }
+
+// TestImporterRechecksOnCloseWithoutSave verifies that closing an unsaved
+// document whose declarations changed re-checks closed importers against
+// disk so errors from the discarded overlay clear.
+func TestImporterRechecksOnCloseWithoutSave(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n"
+	aBroken := "package a\n\nfunc F() string { return \"x\" }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
+	})
+	aFile := filepath.Join(dir, "a", "a.go")
+	cFile := filepath.Join(dir, "c", "c.go")
+
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	c := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return 30 * time.Millisecond },
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	// Unsaved edit breaks closed importer c.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aBroken}}})
+	select {
+	case <-doneCh:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("importer check did not run after edit\n%s", goroutines())
+	}
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+
+	// Close without saving: disk still has aOld, so c's error must clear.
+	c.notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	select {
+	case <-doneCh:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("importer check did not run after didClose\n%s", goroutines())
+	}
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+}

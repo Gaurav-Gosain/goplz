@@ -707,13 +707,28 @@ func (s *server) handle(m *message) {
 		}
 	case "textDocument/didClose":
 		s.mu.Lock()
-		if !s.impQueue[path] {
-			delete(s.impQueue, path)
+		var reschedImp bool
+		var impGen uint64
+		var impDelay time.Duration
+		if !strings.HasSuffix(path, "_test.go") {
+			if d := s.docs[path]; d != nil && d.everDeclChanged {
+				s.impQueue[path] = true
+				reschedImp = true
+				impGen = s.editGen
+				if rem := s.importerDelay() - time.Since(s.lastEdit); rem > 0 {
+					impDelay = rem
+				}
+			} else if !s.impQueue[path] {
+				delete(s.impQueue, path)
+			}
 		}
 		delete(s.docs, path)
 		s.staleFor(path)
 		s.mu.Unlock()
 		s.schedule(path, 0, false)
+		if reschedImp {
+			s.scheduleImporters(impGen, impDelay)
+		}
 	case "workspace/didChangeWatchedFiles":
 		var wp struct {
 			Changes []struct {
