@@ -280,6 +280,7 @@ type server struct {
 	impCancel     context.CancelFunc        // cancels impCtx on a new edit or resync
 	lastImpAPI       map[string]string          // package ID -> exported API at last direct importer check
 	lastFarImpAPI    map[string]string          // package ID -> exported API at last far importer check
+	impForce         map[string]bool            // file -> force importer check after resync (skip impBaseline)
 	impCheckedDirect map[string]map[string]bool // package ID -> direct importer IDs checked in prior batches of editGen
 	diagBusy         map[string]*diagRun        // file -> its diagnose run in flight
 	workBusy      map[string]*workRun       // package IDs -> their worker run in flight
@@ -357,7 +358,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	}
 	s := &server{cfg: cfg, out: o, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, impCheckedDirect: map[string]map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, impForce: map[string]bool{}, impCheckedDirect: map[string]map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	nowNs := s.now().UnixNano()
 	s.lastAsk.Store(nowNs)
@@ -2386,6 +2387,11 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	if err != nil {
 		s.mu.Unlock()
 		return impAborted
+	}
+	if s.impForce[path] {
+		s.lastImpAPI[meta.ID] = ""
+		s.lastFarImpAPI[meta.ID] = ""
+		delete(s.impForce, path)
 	}
 	lastDirect, hasBase := s.lastImpAPI[meta.ID]
 	lastFar := s.lastFarImpAPI[meta.ID]

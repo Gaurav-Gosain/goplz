@@ -1129,3 +1129,120 @@ func TestImporterNamedBatches(t *testing.T) {
 		t.Errorf("missing skipped-importers log line; logs: %v", logs)
 	}
 }
+
+// TestImporterResyncAfterUndo verifies that resync forces a closed-importer
+// check for queued documents instead of falling back to didOpen impBaseline:
+// - open H1 (clean), edit H2 (B errors), undo H1, resync: importer check runs
+//   and B has no error;
+// - open H1 (broken), edit H2 (B clean), undo H1, resync: importer check runs
+//   and B shows its error again.
+func TestImporterResyncAfterUndo(t *testing.T) {
+	env := testEnv(t)
+	aGood := "package a\n\nfunc F() int { return 1 }\n"
+	aBad := "package a\n\nfunc F() string { return \"x\" }\n"
+	bSrc := "package b\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n"
+
+	runCase := func(t *testing.T, openSrc, editSrc string, editBreaks, undoBreaks bool) {
+		t.Helper()
+		dir := writeTree(t, map[string]string{
+			"go.mod": "module example.com/m\n\ngo 1.22\n",
+			"a/a.go": openSrc,
+			"b/b.go": bSrc,
+		})
+		aFile := filepath.Join(dir, "a", "a.go")
+		bFile := filepath.Join(dir, "b", "b.go")
+
+		sh := NewShared()
+		var heap atomic.Uint64
+		var reads atomic.Int64
+		heap.Store(64 << 20)
+		sh.heapSource = func() uint64 {
+			reads.Add(1)
+			return heap.Load()
+		}
+		sh.heapEvery = 10 * time.Millisecond
+		setHeap := func(v uint64) {
+			heap.Store(v)
+			r0 := reads.Load()
+			deadline := time.Now().Add(5 * time.Second)
+			for reads.Load() < r0+3 {
+				if time.Now().After(deadline) {
+					t.Fatalf("heap sampler did not step")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+
+		doneCh := make(chan bool, 10)
+		hook := func(p string, ran bool) {
+			if p == aFile {
+				doneCh <- ran
+			}
+		}
+		oldHook := onImporterDone.Swap(&hook)
+		t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+		var delayNs atomic.Int64
+		delayNs.Store(int64(30 * time.Millisecond))
+		c := startServerWith(t, Config{
+			Env:           env,
+			Shared:        sh,
+			importerAfter: func() time.Duration { return time.Duration(delayNs.Load()) },
+		})
+		c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+		c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": openSrc}})
+		c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+		// Step 1: edit from H1 to H2 and wait for importer check.
+		c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+			"contentChanges": []any{map[string]any{"text": editSrc}}})
+		select {
+		case ran := <-doneCh:
+			if !ran {
+				t.Fatal("step 1 importer check was skipped")
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("step 1 importer check did not finish\n%s", goroutines())
+		}
+		if editBreaks {
+			c.waitDiags(bFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+		} else {
+			c.mu.Lock()
+			ds := c.diags[bFile]
+			c.mu.Unlock()
+			if len(ds) != 0 {
+				t.Fatalf("step 1 left diagnostics on clean closed importer: %v", ds)
+			}
+		}
+
+		// Step 2: undo back to H1 while holding the quiet window, then resync.
+		delayNs.Store(int64(time.Hour))
+		c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
+			"contentChanges": []any{map[string]any{"text": openSrc}}})
+		c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+		setHeap(3 << 30)
+		delayNs.Store(int64(30 * time.Millisecond))
+		setHeap(64 << 20) // triggers resync
+
+		select {
+		case ran := <-doneCh:
+			if !ran {
+				t.Fatal("importer check after undo + resync was skipped (fell back to didOpen baseline)")
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("importer check did not run after undo + resync\n%s", goroutines())
+		}
+		if undoBreaks {
+			c.waitDiags(bFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+		} else {
+			c.waitDiags(bFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+		}
+	}
+
+	t.Run("clean_break_undo_resync", func(t *testing.T) {
+		runCase(t, aGood, aBad, true, false)
+	})
+	t.Run("broken_fix_undo_resync", func(t *testing.T) {
+		runCase(t, aBad, aGood, false, true)
+	})
+}

@@ -453,17 +453,28 @@ func (s *server) resync() {
 		s.mu.Unlock()
 		return
 	}
+	oldMetas := s.metas
 	s.metas = map[string]*pkgMeta{}
 	s.cache = nil
 	s.cancelImportersLocked()
 	s.lastImpAPI = map[string]string{}
 	s.lastFarImpAPI = map[string]string{}
 	s.impCheckedDirect = map[string]map[string]bool{}
+	if s.impForce == nil {
+		s.impForce = map[string]bool{}
+	}
 	for p, d := range s.docs {
 		if !strings.HasSuffix(p, "_test.go") && d.everDeclChanged {
 			if _, ok := s.impQueue[p]; !ok {
 				s.impQueue[p] = false
 			}
+		}
+	}
+	for p := range s.impQueue {
+		s.impForce[p] = true
+		if m := oldMetas[p]; m != nil {
+			s.lastImpAPI[m.ID] = ""
+			s.lastFarImpAPI[m.ID] = ""
 		}
 	}
 	reschedImp := len(s.impQueue) > 0
