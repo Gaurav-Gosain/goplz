@@ -1016,3 +1016,116 @@ func TestImporterRechecksOnCloseWithoutSave(t *testing.T) {
 	}
 	c.waitDiags(cFile, func(ds []map[string]any) bool { return len(ds) == 0 })
 }
+
+// TestImporterNamedBatches verifies that every direct importer naming a
+// changed declaration is checked in batches of maxDirectImporters (10) with
+// the quiet delay between batches, lastImpAPI is set only after the last
+// batch, non-naming importers remain capped, and one log line reports how
+// many were skipped.
+func TestImporterNamedBatches(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n\nfunc G() int { return 2 }\n"
+	aBroken := "package a\n\nfunc F() string { return \"x\" }\n\nfunc G() int { return 2 }\n"
+	tree := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+	}
+	for i := range 25 {
+		p := fmt.Sprintf("n%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V int = a.F()\n", p)
+	}
+	for i := range 15 {
+		p := fmt.Sprintf("o%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V int = a.G()\n", p)
+	}
+	dir := writeTree(t, tree)
+	aFile := filepath.Join(dir, "a", "a.go")
+
+	var logMu sync.Mutex
+	var logs []string
+	var batchMu sync.Mutex
+	var batches [][]string
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	c := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return 30 * time.Millisecond },
+		Log: func(f string, a ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(f, a...))
+			logMu.Unlock()
+		},
+		Worker: func(req CheckRequest) (CheckResult, error) {
+			var paths []string
+			for _, m := range req.Pkgs {
+				if m.Path != "example.com/m/a" {
+					paths = append(paths, m.Path)
+				}
+			}
+			if len(paths) > 0 {
+				batchMu.Lock()
+				batches = append(batches, paths)
+				batchMu.Unlock()
+			}
+			return RunCheck(req)
+		},
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aBroken}}})
+	select {
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("named direct importer batches were skipped")
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("named direct importer batches did not finish\n%s", goroutines())
+	}
+
+	// All 3 batches must have size <= 10 and cover all 25 n00..n24 importers.
+	batchMu.Lock()
+	gotBatches := slices.Clone(batches)
+	batchMu.Unlock()
+	if len(gotBatches) != 3 {
+		t.Fatalf("got %d direct batches, want 3: %v", len(gotBatches), gotBatches)
+	}
+	seenNamed := map[string]bool{}
+	for i, b := range gotBatches {
+		if len(b) > maxDirectImporters {
+			t.Errorf("batch %d had %d importers, want at most %d", i, len(b), maxDirectImporters)
+		}
+		for _, p := range b {
+			if strings.HasPrefix(p, "example.com/m/n") {
+				seenNamed[p] = true
+			}
+		}
+	}
+	if len(seenNamed) != 25 {
+		t.Errorf("checked %d of 25 named direct importers, want all 25", len(seenNamed))
+	}
+	for i := range 25 {
+		p := fmt.Sprintf("n%02d", i)
+		f := filepath.Join(dir, p, p+".go")
+		c.waitDiags(f, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+	}
+
+	// 5 of the 15 non-naming importers fit in batch 3; 10 were skipped and logged.
+	logMu.Lock()
+	loggedSkip := slices.ContainsFunc(logs, func(s string) bool {
+		return strings.Contains(s, "skipped 10 direct importers of example.com/m/a")
+	})
+	logMu.Unlock()
+	if !loggedSkip {
+		t.Errorf("missing skipped-importers log line; logs: %v", logs)
+	}
+}

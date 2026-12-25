@@ -51,7 +51,11 @@ func startServerWith(t *testing.T, cfg Config) *client {
 	sr, cw := io.Pipe()
 	c := &client{t: t, w: &writer{w: cw}, resp: map[string]chan *message{}, diags: map[string][]map[string]any{}, dch: make(chan struct{}, 100), gone: make(chan struct{})}
 	var done atomic.Bool
+	origLog := cfg.Log
 	logf := func(f string, a ...any) {
+		if origLog != nil {
+			origLog(f, a...)
+		}
 		if !done.Load() {
 			t.Logf(f, a...)
 		}

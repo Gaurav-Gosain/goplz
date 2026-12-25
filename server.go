@@ -278,9 +278,10 @@ type server struct {
 	impQueue      map[string]bool           // file -> saved since last edit
 	impCtx        context.Context           // context of current editGen's importer runs
 	impCancel     context.CancelFunc        // cancels impCtx on a new edit or resync
-	lastImpAPI    map[string]string         // package ID -> exported API at last direct importer check
-	lastFarImpAPI map[string]string         // package ID -> exported API at last far importer check
-	diagBusy      map[string]*diagRun       // file -> its diagnose run in flight
+	lastImpAPI       map[string]string          // package ID -> exported API at last direct importer check
+	lastFarImpAPI    map[string]string          // package ID -> exported API at last far importer check
+	impCheckedDirect map[string]map[string]bool // package ID -> direct importer IDs checked in prior batches of editGen
+	diagBusy         map[string]*diagRun        // file -> its diagnose run in flight
 	workBusy      map[string]*workRun       // package IDs -> their worker run in flight
 	workerVer     map[string]map[string]int // package ID -> open file -> version the worker saw
 	pubVer        map[string]int            // open file -> version of the last publish
@@ -356,7 +357,7 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 	}
 	s := &server{cfg: cfg, out: o, docs: map[string]*doc{}, metas: map[string]*pkgMeta{}, tmp: tmp,
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
-		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
+		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, impCheckedDirect: map[string]map[string]bool{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
 	nowNs := s.now().UnixNano()
 	s.lastAsk.Store(nowNs)
@@ -649,6 +650,7 @@ func (s *server) handle(m *message) {
 		// checks and restarts the quiet window.
 		s.editGen++
 		s.lastEdit = time.Now()
+		s.impCheckedDirect = map[string]map[string]bool{}
 		s.cancelImportersLocked()
 		if !strings.HasSuffix(path, "_test.go") {
 			if declChanged {
@@ -1751,6 +1753,7 @@ func (s *server) runPendingImporters(gen uint64) {
 	}
 	defer release()
 
+	more := false
 	for _, p := range slices.Sorted(maps.Keys(pending)) {
 		if impCtx.Err() != nil || s.noBackground() {
 			return
@@ -1765,15 +1768,23 @@ func (s *server) runPendingImporters(gen uint64) {
 			saved = true
 		}
 		s.mu.Unlock()
-		if s.diagnoseImporters(impCtx, p, saved) && impCtx.Err() == nil {
-			s.mu.Lock()
-			if s.editGen == gen {
-				if cur, ok := s.impQueue[p]; ok && (!cur || saved) {
-					delete(s.impQueue, p)
+		switch s.diagnoseImporters(impCtx, p, saved) {
+		case impDone:
+			if impCtx.Err() == nil {
+				s.mu.Lock()
+				if s.editGen == gen {
+					if cur, ok := s.impQueue[p]; ok && (!cur || saved) {
+						delete(s.impQueue, p)
+					}
 				}
+				s.mu.Unlock()
 			}
-			s.mu.Unlock()
+		case impMore:
+			more = true
 		}
+	}
+	if more && impCtx.Err() == nil && !s.noBackground() {
+		s.scheduleImporters(gen, s.importerDelay())
 	}
 }
 
@@ -2345,26 +2356,36 @@ func (s *server) declsAPIHash(impCtx context.Context, r *realm, meta *pkgMeta, s
 // skipped because the exported API did not change.
 var onImporterDone atomic.Pointer[func(path string, ran bool)]
 
+type impOutcome int
+
+const (
+	impAborted impOutcome = iota // cancelled, paused, or failed: keep in impQueue
+	impDone                      // finished all batches: remove from impQueue
+	impMore                      // batch finished, more named direct importers remain
+)
+
 // diagnoseImporters checks closed workspace packages that import the package
 // of path, skipping when its exported API did not change since the last
-// check. Direct importers naming a changed declaration go first, at most
-// maxDirectImporters; far importers run only after a save, at most
-// maxFarImporters. It reports whether the check finished without being
-// cancelled or paused.
-func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bool) bool {
+// check. Error-showing importers go first outside the caps; every direct
+// importer naming a changed declaration is checked in batches of
+// maxDirectImporters with importerDelay between batches (setting lastImpAPI
+// only when the last batch finishes); direct importers naming nothing that
+// changed stay capped at maxDirectImporters; far importers run only after a
+// save, capped at maxFarImporters.
+func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bool) impOutcome {
 	if impCtx.Err() != nil || s.noBackground() {
-		return false
+		return impAborted
 	}
 	goCtx := pauseCtx(impCtx, s.noBackground)
 	s.mu.Lock()
 	if impCtx.Err() != nil || s.noBackground() {
 		s.mu.Unlock()
-		return false
+		return impAborted
 	}
 	meta, err := s.metaAtCtx(goCtx, path, true)
 	if err != nil {
 		s.mu.Unlock()
-		return false
+		return impAborted
 	}
 	lastDirect, hasBase := s.lastImpAPI[meta.ID]
 	lastFar := s.lastFarImpAPI[meta.ID]
@@ -2389,7 +2410,7 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	if !hasBase {
 		base, ok := s.baselineAPIHash(impCtx, meta, baseSnap)
 		if !ok {
-			return false
+			return impAborted
 		}
 		s.mu.Lock()
 		if existing, ok := s.lastImpAPI[meta.ID]; ok {
@@ -2404,7 +2425,7 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	}
 	curAPI, ok := s.currentAPIHash(impCtx, meta, curSnap)
 	if !ok {
-		return false
+		return impAborted
 	}
 	needDirect := curAPI == "" || curAPI != lastDirect
 	needFar := saved && (curAPI == "" || curAPI != lastFar)
@@ -2412,7 +2433,7 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 		if f := onImporterDone.Load(); f != nil {
 			(*f)(path, false)
 		}
-		return true
+		return impDone
 	}
 
 	var names []string
@@ -2436,19 +2457,19 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	if root == "" {
 		var err error
 		if root, err = s.cfg.Shared.rootOfCtx(goCtx, s.cfg.Env, dirOf(path)); err != nil {
-			return false
+			return impAborted
 		}
 	}
 	g, err := s.graphAtCtx(goCtx, root, "", nil, true)
 	if errors.Is(err, errPaused) || impCtx.Err() != nil {
-		return false
+		return impAborted
 	}
 	if err != nil {
 		s.cfg.Log("importers of %s: %v", path, err)
-		return false
+		return impAborted
 	}
 	if s.noBackground() {
-		return false
+		return impAborted
 	}
 
 	seen := map[string]bool{meta.ID: true}
@@ -2469,6 +2490,7 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	}
 	var nearShown, nearClean, farShown, farClean []*pkgMeta
 	s.mu.Lock()
+	doneDirect := maps.Clone(s.impCheckedDirect[meta.ID])
 	allOpen := func(m *pkgMeta) bool {
 		return len(m.Files) > 0 && !slices.ContainsFunc(m.Files, func(f string) bool { return s.docs[f] == nil })
 	}
@@ -2479,7 +2501,9 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 		id := queue[head]
 		if w := g.pkgs[id]; w != nil && w.main && !allOpen(w.meta) {
 			if direct[id] {
-				if hasShown(w.meta) {
+				if doneDirect[w.meta.ID] {
+					// Already checked in an earlier batch for this edit.
+				} else if hasShown(w.meta) {
 					nearShown = append(nearShown, w.meta)
 				} else {
 					nearClean = append(nearClean, w.meta)
@@ -2508,16 +2532,27 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 		slices.SortFunc(nearShown, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
 		nearShown = byMentions(nearShown, meta.Name, names)
 		slices.SortFunc(nearClean, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
-		nearClean = byMentions(nearClean, meta.Name, names)
-		if len(nearClean) > maxDirectImporters {
-			nearClean = nearClean[:maxDirectImporters]
+		nearNamed, nearOther := splitByMentions(nearClean, meta.Name, names)
+		moreDirect := len(nearNamed) > maxDirectImporters
+		var batchClean []*pkgMeta
+		skippedDirect := 0
+		if moreDirect {
+			batchClean = nearNamed[:maxDirectImporters]
+		} else {
+			batchClean = nearNamed
+			room := maxDirectImporters - len(batchClean)
+			if len(nearOther) > room {
+				skippedDirect = len(nearOther) - room
+				nearOther = nearOther[:room]
+			}
+			batchClean = append(batchClean, nearOther...)
 		}
-		near := append(nearShown, nearClean...)
+		near := append(nearShown, batchClean...)
 		if len(near) > 0 {
 			s.cfg.Log("checking %d direct importers of %s", len(near), meta.Path)
 			prep, ok := s.prepareImporterWorker(impCtx, near)
 			if !ok {
-				return false
+				return impAborted
 			}
 			workerDone := make(chan struct{})
 			nearOK := false
@@ -2604,14 +2639,33 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 			}
 			<-workerDone
 			if impCtx.Err() != nil || s.noBackground() || !nearOK {
-				return false
+				return impAborted
 			}
+		}
+		if moreDirect {
+			s.mu.Lock()
+			if impCtx.Err() != nil || s.noBackground() {
+				s.mu.Unlock()
+				return impAborted
+			}
+			if s.impCheckedDirect[meta.ID] == nil {
+				s.impCheckedDirect[meta.ID] = map[string]bool{}
+			}
+			for _, m := range near {
+				s.impCheckedDirect[meta.ID][m.ID] = true
+			}
+			s.mu.Unlock()
+			return impMore
+		}
+		if skippedDirect > 0 {
+			s.cfg.Log("skipped %d direct importers of %s", skippedDirect, meta.Path)
 		}
 		s.mu.Lock()
 		if impCtx.Err() != nil || s.noBackground() {
 			s.mu.Unlock()
-			return false
+			return impAborted
 		}
+		delete(s.impCheckedDirect, meta.ID)
 		s.lastImpAPI[meta.ID] = curAPI
 		for f, text := range curSnap {
 			if d := s.docs[f]; d != nil {
@@ -2623,11 +2677,13 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 
 	if needFar || (needDirect && len(farShown) > 0) {
 		if impCtx.Err() != nil || s.noBackground() {
-			return false
+			return impAborted
 		}
 		var far []*pkgMeta
+		skippedFar := 0
 		if needFar {
 			if len(farClean) > maxFarImporters {
+				skippedFar = len(farClean) - maxFarImporters
 				farClean = farClean[:maxFarImporters]
 			}
 			far = append(farShown, farClean...)
@@ -2638,17 +2694,20 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 			s.cfg.Log("checking %d far importers of %s", len(far), meta.Path)
 			prep, ok := s.prepareImporterWorker(impCtx, far)
 			if !ok {
-				return false
+				return impAborted
 			}
 			if !s.execImporterWorker(impCtx, prep, meta.ID, true) {
-				return false
+				return impAborted
 			}
+		}
+		if skippedFar > 0 {
+			s.cfg.Log("skipped %d far importers of %s", skippedFar, meta.Path)
 		}
 		if needFar {
 			s.mu.Lock()
 			if impCtx.Err() != nil || s.noBackground() {
 				s.mu.Unlock()
-				return false
+				return impAborted
 			}
 			s.lastFarImpAPI[meta.ID] = curAPI
 			s.mu.Unlock()
@@ -2657,7 +2716,7 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	if f := onImporterDone.Load(); f != nil {
 		(*f)(path, true)
 	}
-	return true
+	return impDone
 }
 
 // exportedDecls returns the source of the exported top-level declarations
@@ -2736,11 +2795,12 @@ func changedDecls(path string, old, new []byte) []string {
 	return slices.Compact(out)
 }
 
-// byMentions orders metas by the number of their files that name pkg.N for
-// a name N of names, most first; the order of the others stays.
-func byMentions(metas []*pkgMeta, pkg string, names []string) []*pkgMeta {
+// splitByMentions partitions metas into those whose files name pkg.N for at
+// least one N in names (ordered most-mentioning files first) and the rest
+// (in their original order).
+func splitByMentions(metas []*pkgMeta, pkg string, names []string) (named, other []*pkgMeta) {
 	if len(names) == 0 || pkg == "" {
-		return metas
+		return nil, slices.Clone(metas)
 	}
 	score := map[string]int{}
 	for _, m := range metas {
@@ -2757,9 +2817,22 @@ func byMentions(metas []*pkgMeta, pkg string, names []string) []*pkgMeta {
 			}
 		}
 	}
-	out := slices.Clone(metas)
-	slices.SortStableFunc(out, func(a, b *pkgMeta) int { return score[b.ID] - score[a.ID] })
-	return out
+	for _, m := range metas {
+		if score[m.ID] > 0 {
+			named = append(named, m)
+		} else {
+			other = append(other, m)
+		}
+	}
+	slices.SortStableFunc(named, func(a, b *pkgMeta) int { return score[b.ID] - score[a.ID] })
+	return named, other
+}
+
+// byMentions orders metas by the number of their files that name pkg.N for
+// a name N of names, most first; the order of the others stays.
+func byMentions(metas []*pkgMeta, pkg string, names []string) []*pkgMeta {
+	named, other := splitByMentions(metas, pkg, names)
+	return append(named, other...)
 }
 
 // quickImporters bounds the direct importers the daemon checks itself after

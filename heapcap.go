@@ -458,6 +458,7 @@ func (s *server) resync() {
 	s.cancelImportersLocked()
 	s.lastImpAPI = map[string]string{}
 	s.lastFarImpAPI = map[string]string{}
+	s.impCheckedDirect = map[string]map[string]bool{}
 	for p, d := range s.docs {
 		if !strings.HasSuffix(p, "_test.go") && d.everDeclChanged {
 			if _, ok := s.impQueue[p]; !ok {
