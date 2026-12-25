@@ -220,3 +220,64 @@ func TestEditIdleParksAndReleasesMemory(t *testing.T) {
 		t.Errorf("after both B and C parked: realmB=%v graphB=%v, want released", hasRealm(rkB), hasGraph(gkB))
 	}
 }
+
+// TestHeapSamplerNotBlockedBySessionLock verifies that parking an edit-idle
+// session does not block the heap sampler when a session holds s.mu (e.g.
+// during a slow go list), so a heap pause still triggers promptly.
+func TestHeapSamplerNotBlockedBySessionLock(t *testing.T) {
+	sh := NewShared()
+	var heap atomic.Uint64
+	heap.Store(64 << 20)
+	sh.heapSource = func() uint64 { return heap.Load() }
+	sh.heapEvery = 10 * time.Millisecond
+
+	clk := newFakeClock()
+	s := &server{
+		cfg:    Config{Shared: sh, Log: func(string, ...any) {}, now: clk.now},
+		end:    make(chan struct{}),
+		wsRoot: "/tmp/locked-session",
+		timers: map[string]*time.Timer{},
+		roots:  map[string]string{},
+		wgen:   map[string]int{},
+	}
+	s.lastEditAt.Store(clk.now().UnixNano())
+	s.lastAsk.Store(clk.now().UnixNano())
+
+	parkedCh := make(chan string, 1)
+	parkHook := func(wsRoot string) {
+		if wsRoot == s.wsRoot {
+			select {
+			case parkedCh <- wsRoot:
+			default:
+			}
+		}
+	}
+	oldPark := onSessionPark.Swap(&parkHook)
+	t.Cleanup(func() { onSessionPark.Store(oldPark) })
+
+	// Hold s.mu while the session becomes edit-idle and the heap crosses
+	// heapPauseAt: the sampler must still pause background work.
+	s.mu.Lock()
+	sh.join(s)
+	defer sh.leave(s)
+
+	clk.advance(10*time.Minute + 5*time.Second)
+	heap.Store(3 << 30)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !sh.heap.paused.Load() {
+		if time.Now().After(deadline) {
+			s.mu.Unlock()
+			t.Fatal("heap sampler blocked on locked session; heap pause did not trigger")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Releasing s.mu lets the next tick park the session.
+	s.mu.Unlock()
+	select {
+	case <-parkedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not park after releasing s.mu")
+	}
+}

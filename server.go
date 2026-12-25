@@ -258,6 +258,7 @@ type server struct {
 	// its memory. idleMu orders them.
 	lastAsk    atomic.Int64
 	lastEditAt atomic.Int64
+	parking    atomic.Bool
 	idleMu     sync.Mutex
 	idleMissed bool
 	editParked bool

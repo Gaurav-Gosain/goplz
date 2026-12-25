@@ -181,7 +181,7 @@ func (s *server) idleNow() bool {
 	needPark := editIdleNow && !s.editParked
 	s.idleMu.Unlock()
 	if needPark {
-		go s.park()
+		s.triggerPark()
 	}
 	return true
 }
@@ -232,8 +232,17 @@ func (s *server) asked(m *message) {
 	}
 }
 
-// parkIdleSessions parks every live session that has seen no edit for
-// editIdle and releases memory that only that session needed.
+func (s *server) triggerPark() {
+	if s.parking.CompareAndSwap(false, true) {
+		go func() {
+			defer s.parking.Store(false)
+			s.park()
+		}()
+	}
+}
+
+// parkIdleSessions schedules parking for every live session that has seen
+// no edit for editIdle without blocking the heap sampler on any session lock.
 func (sh *Shared) parkIdleSessions() {
 	h := &sh.heap
 	h.mu.Lock()
@@ -244,7 +253,7 @@ func (sh *Shared) parkIdleSessions() {
 		need := !s.editParked && s.editIdleExpired()
 		s.idleMu.Unlock()
 		if need {
-			s.park()
+			s.triggerPark()
 		}
 	}
 }
@@ -253,7 +262,9 @@ func (sh *Shared) parkIdleSessions() {
 // and gives back the memory that only this session needed.
 func (s *server) park() {
 	defer s.guard("park")
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return // busy with a request; the next tick retries
+	}
 	s.idleMu.Lock()
 	if s.editParked || !s.editIdleExpired() {
 		s.idleMu.Unlock()
