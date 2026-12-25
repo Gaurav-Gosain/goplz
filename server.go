@@ -676,9 +676,6 @@ func (s *server) handle(m *message) {
 		}
 	case "textDocument/didSave":
 		s.mu.Lock()
-		if meta := s.metas[path]; meta != nil {
-			s.ensureImpBaselineLocked(meta)
-		}
 		s.staleGraphs()
 		s.dropRealm()
 		s.metas = map[string]*pkgMeta{}
@@ -702,11 +699,7 @@ func (s *server) handle(m *message) {
 		}
 	case "textDocument/didClose":
 		s.mu.Lock()
-		if s.impQueue[path] {
-			if meta := s.metas[path]; meta != nil {
-				s.ensureImpBaselineLocked(meta)
-			}
-		} else {
+		if !s.impQueue[path] {
 			delete(s.impQueue, path)
 		}
 		delete(s.docs, path)
@@ -1694,23 +1687,6 @@ func snapSource(snap map[string][]byte) sourceFunc {
 	}
 }
 
-// ensureImpBaselineLocked records the pre-edit exported API of meta if it
-// has not been recorded yet. The caller holds s.mu.
-func (s *server) ensureImpBaselineLocked(meta *pkgMeta) {
-	if _, ok := s.lastImpAPI[meta.ID]; ok {
-		return
-	}
-	baseSnap := make(map[string][]byte, len(meta.Files))
-	for _, f := range meta.Files {
-		if dd := s.docs[f]; dd != nil {
-			baseSnap[f] = dd.impBaseline
-		}
-	}
-	base := pkgExportedAPI(meta, snapSource(baseSnap))
-	s.lastImpAPI[meta.ID] = base
-	s.lastFarImpAPI[meta.ID] = base
-}
-
 // scheduleImporters runs pending closed-importer checks after delay if no
 // new edit arrives in this session.
 func (s *server) scheduleImporters(gen uint64, delay time.Duration) {
@@ -1847,6 +1823,23 @@ func (s *server) diagnose(path string, withWorker bool) {
 	if s.pgen[meta.ID] == gen && !s.noBackground() && s.docsSame(meta, planned) {
 		if job != nil && job.c == nil {
 			s.storeCheck(job, live)
+		}
+		if live != nil && !live.hasErr && len(live.diags) == 0 {
+			if _, ok := s.lastImpAPI[meta.ID]; !ok {
+				edited := false
+				for _, f := range meta.Files {
+					if d := s.docs[f]; d != nil && d.everDeclChanged {
+						edited = true
+						break
+					}
+				}
+				if !edited {
+					if h := exportedAPIHash(live.pkg); h != "" {
+						s.lastImpAPI[meta.ID] = h
+						s.lastFarImpAPI[meta.ID] = h
+					}
+				}
+			}
 		}
 		s.publishPkg(meta, live)
 	}
@@ -2235,6 +2228,94 @@ func (s *server) execImporterWorker(impCtx context.Context, prep *preparedWorker
 	return impCtx.Err() == nil && !s.noBackground()
 }
 
+// currentAPIHash returns the exported API hash of meta's current type-checked
+// package, reusing the daemon's cached check when an open file is present.
+// Returns "", true when the package has syntax or type errors (forcing an
+// importer check), and "", false when cancelled or paused.
+func (s *server) currentAPIHash(impCtx context.Context, meta *pkgMeta, curSnap map[string][]byte) (string, bool) {
+	if impCtx.Err() != nil || s.noBackground() {
+		return "", false
+	}
+	goCtx := pauseCtx(impCtx, s.noBackground)
+	s.mu.Lock()
+	if impCtx.Err() != nil || s.noBackground() {
+		s.mu.Unlock()
+		return "", false
+	}
+	if open := firstOpen(meta, s.docs); open != "" {
+		j, err := s.planCheck(open, true)
+		s.mu.Unlock()
+		if err != nil {
+			return "", false
+		}
+		c := j.c
+		if c == nil {
+			release, ok := s.cfg.Shared.admitBg(impCtx, checkWeight(j.meta))
+			if !ok {
+				return "", false
+			}
+			c, err = s.runCheck(j, true)
+			release()
+			if err != nil || impCtx.Err() != nil {
+				return "", false
+			}
+			s.mu.Lock()
+			if impCtx.Err() == nil && !s.noBackground() && j.current(s) {
+				s.storeCheck(j, c)
+			}
+			s.mu.Unlock()
+		}
+		if c == nil || c.paused {
+			return "", false
+		}
+		if c.hasErr || len(c.diags) > 0 {
+			return "", true
+		}
+		return exportedAPIHash(c.pkg), true
+	}
+	r, err := s.getRealmCtx(goCtx)
+	s.mu.Unlock()
+	if err != nil {
+		return "", false
+	}
+	return s.declsAPIHash(impCtx, r, meta, curSnap)
+}
+
+// baselineAPIHash returns the exported API hash of meta from its pre-edit
+// baseline texts against the base realm.
+func (s *server) baselineAPIHash(impCtx context.Context, meta *pkgMeta, baseSnap map[string][]byte) (string, bool) {
+	if impCtx.Err() != nil || s.noBackground() {
+		return "", false
+	}
+	base, err := s.baseRealm(pauseCtx(impCtx, s.noBackground))
+	if err != nil {
+		return "", false
+	}
+	return s.declsAPIHash(impCtx, base, meta, baseSnap)
+}
+
+func (s *server) declsAPIHash(impCtx context.Context, r *realm, meta *pkgMeta, snap map[string][]byte) (string, bool) {
+	release, ok := s.cfg.Shared.admitBg(impCtx, checkWeight(meta))
+	if !ok {
+		return "", false
+	}
+	defer release()
+	goCtx := pauseCtx(impCtx, s.noBackground)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if impCtx.Err() != nil || s.noBackground() {
+		return "", false
+	}
+	c := checkCtx(goCtx, r, meta, snapSource(snap), nil, false)
+	if c == nil || c.paused {
+		return "", false
+	}
+	if c.hasErr || len(c.diags) > 0 {
+		return "", true
+	}
+	return exportedAPIHash(c.pkg), true
+}
+
 // onImporterDone, when set (tests), is called when diagnoseImporters
 // finishes for path; ran is true when it checked importers, false when
 // skipped because the exported API did not change.
@@ -2282,7 +2363,10 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	s.mu.Unlock()
 
 	if !hasBase {
-		base := pkgExportedAPI(meta, snapSource(baseSnap))
+		base, ok := s.baselineAPIHash(impCtx, meta, baseSnap)
+		if !ok {
+			return false
+		}
 		s.mu.Lock()
 		if existing, ok := s.lastImpAPI[meta.ID]; ok {
 			lastDirect = existing
@@ -2294,9 +2378,12 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 		}
 		s.mu.Unlock()
 	}
-	curAPI := pkgExportedAPI(meta, snapSource(curSnap))
-	needDirect := curAPI != lastDirect
-	needFar := saved && curAPI != lastFar
+	curAPI, ok := s.currentAPIHash(impCtx, meta, curSnap)
+	if !ok {
+		return false
+	}
+	needDirect := curAPI == "" || curAPI != lastDirect
+	needFar := saved && (curAPI == "" || curAPI != lastFar)
 	if !needDirect && !needFar {
 		if f := onImporterDone.Load(); f != nil {
 			(*f)(path, false)

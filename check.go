@@ -644,6 +644,8 @@ type checked struct {
 	// paused: a go command of the check was refused in a heap pause, so
 	// its errors may be wrong (checkCtx).
 	paused bool
+	// hasErr: the package had a syntax or non-soft type error.
+	hasErr bool
 	realm  *realm // the realm it was checked against
 	// fileNames holds the names that the file scopes of slimmed files
 	// declare (see slim).
@@ -706,11 +708,15 @@ func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies
 			c.bodies[path] = true
 			c.text[path] = text
 			if el, ok := err.(scanner.ErrorList); ok {
+				c.hasErr = true
 				for _, e := range el {
 					c.add(diagAt(path, e.Pos.Line, e.Pos.Column, text, e.Msg, "syntax"))
 				}
 			}
 		} else {
+			if err != nil {
+				c.hasErr = true
+			}
 			stripBodies(af)
 		}
 		for _, is := range af.Imports {
@@ -768,6 +774,9 @@ func check1(ctx context.Context, r *realm, meta *pkgMeta, src sourceFunc, bodies
 			te, ok := err.(types.Error)
 			if !ok {
 				return
+			}
+			if !te.Soft {
+				c.hasErr = true
 			}
 			p := te.Fset.PositionFor(te.Pos, false)
 			if !c.bodies[p.Filename] {

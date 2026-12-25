@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	goimporter "go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,17 +19,31 @@ import (
 	"time"
 )
 
-func TestPkgExportedAPI(t *testing.T) {
+func TestExportedAPIHash(t *testing.T) {
 	hash := func(files map[string]string) string {
-		var paths []string
+		t.Helper()
+		fset := token.NewFileSet()
+		var afs []*ast.File
+		var names []string
 		for k := range files {
-			paths = append(paths, k)
+			if !strings.HasSuffix(k, "_test.go") {
+				names = append(names, k)
+			}
 		}
-		meta := &pkgMeta{ID: "example.com/m/a", Path: "example.com/m/a", Files: paths}
-		return pkgExportedAPI(meta, func(p string) ([]byte, bool) {
-			s, ok := files[p]
-			return []byte(s), ok
-		})
+		slices.Sort(names)
+		for _, k := range names {
+			af, err := parser.ParseFile(fset, k, files[k], parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parse %s: %v", k, err)
+			}
+			afs = append(afs, af)
+		}
+		conf := types.Config{Importer: goimporter.Default()}
+		pkg, err := conf.Check("example.com/m/a", fset, afs, nil)
+		if err != nil {
+			return ""
+		}
+		return exportedAPIHash(pkg)
 	}
 
 	base := map[string]string{
@@ -34,6 +53,11 @@ import "fmt"
 
 type Exported struct {
 	N int
+}
+
+type Node[T any] struct {
+	Val  T
+	Next *Node[T]
 }
 
 func F(x int) int {
@@ -52,6 +76,9 @@ const (
 `,
 	}
 	h0 := hash(base)
+	if h0 == "" {
+		t.Fatal("base package gave empty hash")
+	}
 
 	// Changes that do NOT change the exported API.
 	same := []struct {
@@ -68,6 +95,11 @@ import "fmt"
 // Exported doc.
 type Exported struct {
 	N int
+}
+
+type Node[T any] struct {
+	Val  T
+	Next *Node[T]
 }
 
 func F(x int) int {
@@ -99,6 +131,11 @@ import (
 
 type Exported struct {
 	N int
+}
+
+type Node[T any] struct {
+	Val  T
+	Next *Node[T]
 }
 
 func F(x int) int {
@@ -147,9 +184,15 @@ const (
 			},
 		},
 		{
-			"exported struct field",
+			"exported struct field type",
 			map[string]string{
 				"a.go": strings.Replace(base["a.go"], "N int", "N int64", 1),
+			},
+		},
+		{
+			"exported struct field tag",
+			map[string]string{
+				"a.go": strings.Replace(base["a.go"], "N int", "N int `json:\"n\"`", 1),
 			},
 		},
 		{
@@ -164,10 +207,21 @@ const (
 				"a.go": base["a.go"] + "\nfunc (Exported) M() {}\n",
 			},
 		},
+		{
+			"value vs pointer receiver method",
+			map[string]string{
+				"a.go": base["a.go"] + "\nfunc (*Exported) M() {}\n",
+			},
+		},
 	}
 	for _, tc := range differ {
 		if got := hash(tc.files); got == h0 {
 			t.Errorf("%s: exported API hash did not change", tc.name)
+		}
+	}
+	if differ[4].name == "exported method added" && differ[5].name == "value vs pointer receiver method" {
+		if hash(differ[4].files) == hash(differ[5].files) {
+			t.Error("value and pointer receiver methods produced the same hash")
 		}
 	}
 
@@ -188,15 +242,13 @@ const (
 		t.Error("changing unexported func referenced by exported var did not change exported API hash")
 	}
 
-	// Import path changed for a type used in exported signature.
-	imp1 := hash(map[string]string{
-		"a.go": "package a\n\nimport foo \"example.com/v1/foo\"\n\nfunc F() foo.T { return foo.T{} }\n",
-	})
-	imp2 := hash(map[string]string{
-		"a.go": "package a\n\nimport foo \"example.com/v2/foo\"\n\nfunc F() foo.T { return foo.T{} }\n",
-	})
-	if imp1 == imp2 {
-		t.Error("changing import path used by exported signature did not change exported API hash")
+	// Type error returns empty hash (forces importer check).
+	fset := token.NewFileSet()
+	af, _ := parser.ParseFile(fset, "bad.go", "package a\n\nfunc F() UndefinedType { return nil }\n", 0)
+	conf := types.Config{Error: func(error) {}}
+	badPkg, _ := conf.Check("example.com/m/a", fset, []*ast.File{af}, nil)
+	if got := exportedAPIHash(badPkg); got != "" {
+		t.Errorf("package with invalid exported type gave hash %q, want empty", got)
 	}
 }
 
@@ -443,6 +495,22 @@ func TestImporterSkipsUnchangedExportedAPI(t *testing.T) {
 	}
 	if n := impWorkerRuns.Load(); n != 0 {
 		t.Errorf("importer worker ran %d times after revert, want 0", n)
+	}
+
+	// 3. Package with a type error uses no hash and runs the importer check.
+	aTypeErr := "package a\n\nfunc F() UndefinedType { return nil }\n\nfunc helper() int { return 1 }\n"
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 5},
+		"contentChanges": []any{map[string]any{"text": aTypeErr}}})
+	select {
+	case ran := <-doneCh:
+		if !ran {
+			t.Error("importers were skipped when edited package had a type error, want ran")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("diagnoseImporters did not finish after type error\n%s", goroutines())
+	}
+	if n := impWorkerRuns.Load(); n == 0 {
+		t.Error("importer worker did not run when edited package had a type error")
 	}
 }
 

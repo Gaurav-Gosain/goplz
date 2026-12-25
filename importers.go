@@ -3,12 +3,8 @@ package goplz
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/scanner"
-	"go/token"
-	"path"
+	"go/types"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,419 +44,240 @@ func recvBaseName(recv *ast.FieldList) string {
 	return ""
 }
 
-func inFuncBody(tf *token.File, af *ast.File, off int) bool {
-	if tf == nil {
-		return false
-	}
-	for _, d := range af.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Body == nil || !fd.Body.Lbrace.IsValid() || !fd.Body.Rbrace.IsValid() {
-			continue
-		}
-		if off >= tf.Offset(fd.Body.Lbrace) && off <= tf.Offset(fd.Body.Rbrace) {
-			return true
-		}
-	}
-	return false
-}
-
-func sliceTokens(tf *token.File, text []byte, from, to token.Pos) string {
-	if tf == nil || !from.IsValid() || !to.IsValid() {
-		return ""
-	}
-	a, b := tf.Offset(from), tf.Offset(to)
-	if a < 0 || b > len(text) || a > b {
+// exportedAPIHash hashes the exported API of a type-checked package: its
+// exported objects, constant values, full value and pointer method sets,
+// and all fields, tags, embedded types, and underlying types reachable from
+// them. It returns "" when pkg is nil or contains any invalid type.
+func exportedAPIHash(pkg *types.Package) string {
+	if pkg == nil {
 		return ""
 	}
 	h := sha256.New()
-	hashTokens(h, text[a:b])
-	return hex.EncodeToString(h.Sum(nil)[:12])
-}
-
-func defaultImportName(impPath string) string {
-	base := path.Base(impPath)
-	if isMajorVersion(base) {
-		dir := path.Dir(impPath)
-		if dir != "." && dir != "/" {
-			base = path.Base(dir)
-		}
+	w := func(s string) {
+		h.Write([]byte(s))
+		h.Write([]byte{0})
 	}
-	return base
-}
-
-func isMajorVersion(s string) bool {
-	if len(s) < 2 || s[0] != 'v' || s[1] < '2' || s[1] > '9' {
-		return false
-	}
-	for i := 2; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
+	pkgPath := func(p *types.Package) string {
+		if p == nil {
+			return ""
 		}
+		return p.Path()
 	}
-	return true
-}
-
-func constBlockHasDeps(d *ast.GenDecl) bool {
-	if d.Tok != token.CONST {
-		return false
-	}
-	for _, sp := range d.Specs {
-		vs, ok := sp.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		if len(vs.Values) == 0 {
-			return true
-		}
-		for _, v := range vs.Values {
-			found := false
-			ast.Inspect(v, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && id.Name == "iota" {
-					found = true
-					return false
-				}
-				return !found
-			})
-			if found {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// pkgExportedAPI hashes the exported API of meta from src: exported types,
-// functions, methods, variables, constants, any unexported declarations and
-// imports reachable from them, and iota-dependent preceding const specs.
-// Function bodies, comments, formatting, test files, and unreachable
-// unexported declarations do not change the hash.
-func pkgExportedAPI(meta *pkgMeta, src sourceFunc) string {
-	if meta == nil {
-		return ""
-	}
-	var goFiles []string
-	for _, f := range meta.Files {
-		if !strings.HasSuffix(f, "_test.go") {
-			goFiles = append(goFiles, f)
-		}
-	}
-	slices.Sort(goFiles)
-
-	type apiFile struct {
-		aliases      map[string]string
-		defaultNames map[string]string
-		unnamed      []string
-		dot          []string
-		pkgRefs      map[string]bool
-		used         bool
-	}
-	type apiDecl struct {
-		key     string
-		fileIdx int
-		nodes   []ast.Node
-		seen    bool
-	}
-	type apiConstBlock struct {
-		id      int
-		specs   []*apiDecl
-		ordered bool
-	}
-	type blockRef struct {
-		b   *apiConstBlock
-		idx int
-	}
-
-	var items []string
-	var pkgName string
-	files := make([]*apiFile, len(goFiles))
-	byName := map[string][]*apiDecl{}
-	methodsByRecv := map[string][]*apiDecl{}
-	specBlock := map[*apiDecl]blockRef{}
-	var seedNames []string
-	var exportedMethods []struct {
-		item *apiDecl
-		recv string
-	}
-	nextBlock := 0
-
-	for fileIdx, f := range goFiles {
-		fi := &apiFile{
-			aliases:      map[string]string{},
-			defaultNames: map[string]string{},
-			pkgRefs:      map[string]bool{},
-		}
-		files[fileIdx] = fi
-		text, ok := src(f)
-		if !ok {
-			items = append(items, "missing:"+f)
-			continue
-		}
-		fset := token.NewFileSet()
-		af, parseErr := parser.ParseFile(fset, f, text, parser.SkipObjectResolution)
-		if af == nil {
-			items = append(items, "raw:"+f+":"+digest(text))
-			continue
-		}
-		if pkgName == "" && af.Name != nil {
-			pkgName = af.Name.Name
-		}
-		tf := fset.File(af.Pos())
-		if parseErr != nil {
-			outside := false
-			if el, ok := parseErr.(scanner.ErrorList); ok {
-				for _, e := range el {
-					if !inFuncBody(tf, af, e.Pos.Offset) {
-						outside = true
-						break
-					}
-				}
-			} else {
-				outside = true
-			}
-			if outside {
-				items = append(items, "err:"+f+":"+declHash(f, text))
-				continue
-			}
-		}
-		for _, is := range af.Imports {
-			impPath, err := strconv.Unquote(is.Path.Value)
-			if err != nil {
-				continue
-			}
-			if mapped, ok := meta.ImportMap[impPath]; ok {
-				impPath = mapped
-			}
-			if is.Name != nil {
-				switch is.Name.Name {
-				case "_":
-					continue
-				case ".":
-					fi.dot = append(fi.dot, impPath)
-				default:
-					fi.aliases[is.Name.Name] = impPath
-				}
-				continue
-			}
-			fi.unnamed = append(fi.unnamed, impPath)
-			if def := defaultImportName(impPath); def != "" {
-				fi.defaultNames[def] = impPath
-			}
-		}
-		for _, decl := range af.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				end := d.End()
-				if d.Body != nil && d.Body.Lbrace.IsValid() {
-					end = d.Body.Lbrace
-				}
-				tok := sliceTokens(tf, text, d.Pos(), end)
-				if d.Recv == nil {
-					if d.Name.Name == "init" || d.Name.Name == "_" {
-						continue
-					}
-					item := &apiDecl{
-						key:     "func:" + d.Name.Name + ":" + tok,
-						fileIdx: fileIdx,
-						nodes:   []ast.Node{d.Type},
-					}
-					byName[d.Name.Name] = append(byName[d.Name.Name], item)
-					if d.Name.IsExported() {
-						seedNames = append(seedNames, d.Name.Name)
-					}
-				} else {
-					rn := recvBaseName(d.Recv)
-					item := &apiDecl{
-						key:     "method:" + rn + "." + d.Name.Name + ":" + tok,
-						fileIdx: fileIdx,
-						nodes:   []ast.Node{d.Recv, d.Type},
-					}
-					methodsByRecv[rn] = append(methodsByRecv[rn], item)
-					if d.Name.IsExported() {
-						exportedMethods = append(exportedMethods, struct {
-							item *apiDecl
-							recv string
-						}{item, rn})
-					}
-				}
-			case *ast.GenDecl:
-				switch d.Tok {
-				case token.TYPE:
-					for _, sp := range d.Specs {
-						ts, ok := sp.(*ast.TypeSpec)
-						if !ok || ts.Name.Name == "_" {
-							continue
-						}
-						tok := sliceTokens(tf, text, ts.Pos(), ts.End())
-						item := &apiDecl{
-							key:     "type:" + ts.Name.Name + ":" + tok,
-							fileIdx: fileIdx,
-							nodes:   []ast.Node{ts.TypeParams, ts.Type},
-						}
-						byName[ts.Name.Name] = append(byName[ts.Name.Name], item)
-						if ts.Name.IsExported() {
-							seedNames = append(seedNames, ts.Name.Name)
-						}
-					}
-				case token.VAR, token.CONST:
-					ordered := constBlockHasDeps(d)
-					var cb *apiConstBlock
-					if ordered {
-						cb = &apiConstBlock{id: nextBlock, ordered: true}
-						nextBlock++
-					}
-					for idx, sp := range d.Specs {
-						vs, ok := sp.(*ast.ValueSpec)
-						if !ok || len(vs.Names) == 0 {
-							continue
-						}
-						allBlank := true
-						for _, id := range vs.Names {
-							if id.Name != "_" {
-								allBlank = false
-								break
-							}
-						}
-						if allBlank && !ordered {
-							continue
-						}
-						tok := sliceTokens(tf, text, vs.Pos(), vs.End())
-						var key string
-						if ordered {
-							key = fmt.Sprintf("constb:%d:%06d:%s", cb.id, idx, tok)
-						} else {
-							key = d.Tok.String() + ":" + vs.Names[0].Name + ":" + tok
-						}
-						nodes := make([]ast.Node, 0, 1+len(vs.Values))
-						if vs.Type != nil {
-							nodes = append(nodes, vs.Type)
-						}
-						for _, v := range vs.Values {
-							nodes = append(nodes, v)
-						}
-						item := &apiDecl{key: key, fileIdx: fileIdx, nodes: nodes}
-						if ordered {
-							cb.specs = append(cb.specs, item)
-							specBlock[item] = blockRef{b: cb, idx: len(cb.specs) - 1}
-						}
-						for _, id := range vs.Names {
-							if id.Name != "_" {
-								byName[id.Name] = append(byName[id.Name], item)
-							}
-							if id.IsExported() {
-								seedNames = append(seedNames, id.Name)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	var work []*apiDecl
-	var mark func(d *apiDecl)
-	mark = func(d *apiDecl) {
-		if d.seen {
+	invalid := false
+	seen := map[*types.Named]int{}
+	var writeType func(t types.Type)
+	writeTypeParams := func(tps *types.TypeParamList) {
+		if tps == nil || tps.Len() == 0 {
 			return
 		}
-		d.seen = true
-		files[d.fileIdx].used = true
-		work = append(work, d)
-		if sb, ok := specBlock[d]; ok && sb.b.ordered {
-			for i := range sb.idx {
-				mark(sb.b.specs[i])
-			}
+		w("TP[")
+		for i := range tps.Len() {
+			tp := tps.At(i)
+			w(strconv.Itoa(tp.Index()))
+			writeType(tp.Constraint())
 		}
+		w("]")
 	}
-	seenNames := map[string]bool{}
-	markName := func(name string) {
-		if name == "" || seenNames[name] {
+	writeTypeArgs := func(tas *types.TypeList) {
+		if tas == nil || tas.Len() == 0 {
 			return
 		}
-		seenNames[name] = true
-		for _, d := range byName[name] {
-			mark(d)
+		w("TA[")
+		for i := range tas.Len() {
+			writeType(tas.At(i))
 		}
-		for _, m := range methodsByRecv[name] {
-			mark(m)
+		w("]")
+	}
+	writeTuple := func(tu *types.Tuple) {
+		if tu == nil {
+			w("()")
+			return
 		}
+		w("(")
+		for i := range tu.Len() {
+			writeType(tu.At(i).Type())
+		}
+		w(")")
 	}
-
-	for _, n := range seedNames {
-		markName(n)
+	writeMethodSet := func(ms *types.MethodSet) {
+		w("MS[")
+		for i := range ms.Len() {
+			sel := ms.At(i)
+			obj := sel.Obj()
+			w(obj.Name())
+			if !obj.Exported() {
+				w(pkgPath(obj.Pkg()))
+			}
+			if sel.Indirect() {
+				w("*")
+			}
+			for _, idx := range sel.Index() {
+				w(strconv.Itoa(idx))
+			}
+			writeType(sel.Type())
+		}
+		w("]")
 	}
-	for _, em := range exportedMethods {
-		mark(em.item)
-		markName(em.recv)
-	}
-
-	for head := 0; head < len(work); head++ {
-		cur := work[head]
-		fi := files[cur.fileIdx]
-		var walk func(n ast.Node)
-		walk = func(n ast.Node) {
-			if n == nil {
+	writeType = func(t types.Type) {
+		if t == nil {
+			invalid = true
+			return
+		}
+		switch t := t.(type) {
+		case *types.Basic:
+			if t.Kind() == types.Invalid {
+				invalid = true
 				return
 			}
-			ast.Inspect(n, func(sub ast.Node) bool {
-				switch x := sub.(type) {
-				case *ast.SelectorExpr:
-					if id, ok := x.X.(*ast.Ident); ok {
-						if len(byName[id.Name]) > 0 {
-							markName(id.Name)
-						} else {
-							fi.pkgRefs[id.Name] = true
-						}
-					} else {
-						walk(x.X)
-					}
-					return false
-				case *ast.Ident:
-					if len(byName[x.Name]) > 0 {
-						markName(x.Name)
+			w("B:" + t.Name())
+		case *types.Alias:
+			obj := t.Obj()
+			w("A:" + pkgPath(obj.Pkg()) + "." + obj.Name())
+			writeTypeParams(t.TypeParams())
+			writeTypeArgs(t.TypeArgs())
+			writeType(t.Rhs())
+		case *types.Named:
+			obj := t.Obj()
+			if obj.Pkg() != pkg {
+				w("E:" + pkgPath(obj.Pkg()) + "." + obj.Name())
+				writeTypeArgs(t.TypeArgs())
+				return
+			}
+			orig := t.Origin()
+			if id, ok := seen[orig]; ok {
+				w("R:" + strconv.Itoa(id))
+				writeTypeArgs(t.TypeArgs())
+				return
+			}
+			id := len(seen)
+			seen[orig] = id
+			w("N:" + strconv.Itoa(id) + ":" + obj.Name())
+			writeTypeParams(orig.TypeParams())
+			writeTypeArgs(t.TypeArgs())
+			writeType(orig.Underlying())
+			var ms []*types.Func
+			for i := range orig.NumMethods() {
+				ms = append(ms, orig.Method(i))
+			}
+			slices.SortFunc(ms, func(a, b *types.Func) int { return strings.Compare(a.Name(), b.Name()) })
+			w("DM[")
+			for _, m := range ms {
+				w(m.Name())
+				if sig, ok := m.Type().(*types.Signature); ok && sig.Recv() != nil {
+					if _, ptr := sig.Recv().Type().(*types.Pointer); ptr {
+						w("*")
 					}
 				}
-				return true
-			})
-		}
-		for _, node := range cur.nodes {
-			walk(node)
+				writeType(m.Type())
+			}
+			w("]")
+			writeMethodSet(types.NewMethodSet(orig))
+			writeMethodSet(types.NewMethodSet(types.NewPointer(orig)))
+		case *types.Struct:
+			w("S{")
+			for i := range t.NumFields() {
+				f := t.Field(i)
+				w(f.Name())
+				if f.Embedded() {
+					w("emb")
+				}
+				if !f.Exported() {
+					w(pkgPath(f.Pkg()))
+				}
+				w("tag:" + t.Tag(i))
+				writeType(f.Type())
+			}
+			w("}")
+		case *types.Interface:
+			w("I{")
+			if t.IsComparable() {
+				w("cmp")
+			}
+			for i := range t.NumMethods() {
+				m := t.Method(i)
+				w(m.Name())
+				if !m.Exported() {
+					w(pkgPath(m.Pkg()))
+				}
+				writeType(m.Type())
+			}
+			for i := range t.NumEmbeddeds() {
+				writeType(t.EmbeddedType(i))
+			}
+			w("}")
+		case *types.Union:
+			w("U[")
+			for i := range t.Len() {
+				term := t.Term(i)
+				if term.Tilde() {
+					w("~")
+				}
+				writeType(term.Type())
+			}
+			w("]")
+		case *types.Signature:
+			w("Sig")
+			if t.Variadic() {
+				w("...")
+			}
+			writeTypeParams(t.TypeParams())
+			writeTuple(t.Params())
+			writeTuple(t.Results())
+		case *types.Pointer:
+			w("*")
+			writeType(t.Elem())
+		case *types.Slice:
+			w("[]")
+			writeType(t.Elem())
+		case *types.Array:
+			w("[" + strconv.FormatInt(t.Len(), 10) + "]")
+			writeType(t.Elem())
+		case *types.Map:
+			w("map[")
+			writeType(t.Key())
+			w("]")
+			writeType(t.Elem())
+		case *types.Chan:
+			w("chan:" + strconv.Itoa(int(t.Dir())))
+			writeType(t.Elem())
+		case *types.TypeParam:
+			w("TP:" + strconv.Itoa(t.Index()))
+		default:
+			w(types.TypeString(t, pkgPath))
 		}
 	}
 
-	items = append(items, "pkg:"+pkgName)
-	for _, d := range work {
-		items = append(items, d.key)
-	}
-	for _, fi := range files {
-		if !fi.used {
+	w("pkg:" + pkg.Name())
+	sc := pkg.Scope()
+	for _, name := range sc.Names() {
+		if !ast.IsExported(name) {
 			continue
 		}
-		for _, p := range fi.dot {
-			items = append(items, "dot:"+p)
-		}
-		unresolved := false
-		for ref := range fi.pkgRefs {
-			if p, ok := fi.aliases[ref]; ok {
-				items = append(items, "imp:"+ref+"="+p)
-			} else if p, ok := fi.defaultNames[ref]; ok {
-				items = append(items, "imp:"+ref+"="+p)
+		switch obj := sc.Lookup(name).(type) {
+		case *types.Const:
+			w("const:" + name)
+			writeType(obj.Type())
+			if v := obj.Val(); v != nil {
+				w("val:" + v.ExactString())
 			} else {
-				unresolved = true
+				invalid = true
 			}
-		}
-		if unresolved {
-			for _, p := range fi.unnamed {
-				items = append(items, "uimp:"+p)
+		case *types.Var:
+			w("var:" + name)
+			writeType(obj.Type())
+		case *types.Func:
+			w("func:" + name)
+			writeType(obj.Type())
+		case *types.TypeName:
+			w("type:" + name)
+			if obj.IsAlias() {
+				w("alias")
 			}
+			writeType(obj.Type())
 		}
 	}
-
-	slices.Sort(items)
-	items = slices.Compact(items)
-	h := sha256.New()
-	for _, it := range items {
-		h.Write([]byte(it))
-		h.Write([]byte{0})
+	if invalid {
+		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
