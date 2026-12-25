@@ -3,6 +3,7 @@ package goplz
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -269,8 +270,12 @@ const (
 	// Type error returns empty hash (forces importer check).
 	fset := token.NewFileSet()
 	af, _ := parser.ParseFile(fset, "bad.go", "package a\n\nfunc F() UndefinedType { return nil }\n", 0)
-	conf := types.Config{Error: func(error) {}}
+	var typeErrs int
+	conf := types.Config{Error: func(error) { typeErrs++ }}
 	badPkg, _ := conf.Check("example.com/m/a", fset, []*ast.File{af}, nil)
+	if typeErrs == 0 {
+		t.Fatal("expected type error for UndefinedType, got 0")
+	}
 	if got := exportedAPIHash(badPkg); got != "" {
 		t.Errorf("package with invalid exported type gave hash %q, want empty", got)
 	}
@@ -432,8 +437,8 @@ func TestImporterQuietDelayAndCancel(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Error("cancelled ExecWorker returned nil error")
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled ExecWorker returned %v, want context.Canceled", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ExecWorker did not stop child process after ctx cancel")
@@ -958,7 +963,10 @@ func TestImporterSurvivesResync(t *testing.T) {
 	setHeap(64 << 20) // triggers resync
 
 	select {
-	case <-doneCh:
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("pending importer check was skipped after resync")
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("pending importer check did not run after resync\n%s", goroutines())
 	}
@@ -1001,7 +1009,10 @@ func TestImporterRechecksOnCloseWithoutSave(t *testing.T) {
 	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
 		"contentChanges": []any{map[string]any{"text": aBroken}}})
 	select {
-	case <-doneCh:
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("importer check was skipped after edit")
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("importer check did not run after edit\n%s", goroutines())
 	}
@@ -1010,7 +1021,10 @@ func TestImporterRechecksOnCloseWithoutSave(t *testing.T) {
 	// Close without saving: disk still has aOld, so c's error must clear.
 	c.notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
 	select {
-	case <-doneCh:
+	case ran := <-doneCh:
+		if !ran {
+			t.Fatal("importer check was skipped after didClose")
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatalf("importer check did not run after didClose\n%s", goroutines())
 	}

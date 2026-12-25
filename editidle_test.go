@@ -227,8 +227,12 @@ func TestEditIdleParksAndReleasesMemory(t *testing.T) {
 func TestHeapSamplerNotBlockedBySessionLock(t *testing.T) {
 	sh := NewShared()
 	var heap atomic.Uint64
+	var reads atomic.Int64
 	heap.Store(64 << 20)
-	sh.heapSource = func() uint64 { return heap.Load() }
+	sh.heapSource = func() uint64 {
+		reads.Add(1)
+		return heap.Load()
+	}
 	sh.heapEvery = 10 * time.Millisecond
 
 	clk := newFakeClock()
@@ -255,13 +259,22 @@ func TestHeapSamplerNotBlockedBySessionLock(t *testing.T) {
 	oldPark := onSessionPark.Swap(&parkHook)
 	t.Cleanup(func() { onSessionPark.Store(oldPark) })
 
-	// Hold s.mu while the session becomes edit-idle and the heap crosses
-	// heapPauseAt: the sampler must still pause background work.
+	// Hold s.mu while the session becomes edit-idle and confirm the sampler
+	// keeps stepping past parkIdleSessions, then crosses heapPauseAt.
 	s.mu.Lock()
 	sh.join(s)
 	defer sh.leave(s)
 
 	clk.advance(10*time.Minute + 5*time.Second)
+	r0 := reads.Load()
+	tickDeadline := time.Now().Add(5 * time.Second)
+	for reads.Load() < r0+3 {
+		if time.Now().After(tickDeadline) {
+			s.mu.Unlock()
+			t.Fatal("heap sampler blocked on parkIdleSessions while s.mu was held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	heap.Store(3 << 30)
 
 	deadline := time.Now().Add(5 * time.Second)
