@@ -3,9 +3,14 @@ package goplz
 import (
 	"context"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/token"
 	"maps"
+	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,6 +89,7 @@ func (sh *Shared) sampleHeap(stop chan struct{}) {
 			return
 		case <-t.C:
 			sh.heapStep(stop, sh.heapNow())
+			sh.parkIdleSessions()
 		}
 	}
 }
@@ -137,19 +143,46 @@ func (s *server) noBackground() bool {
 // idle, before it records the skipped work.
 var onIdleSkip atomic.Pointer[func()]
 
+// onSessionPark, when set (tests), is called after a session parks and
+// releases its exclusive memory.
+var onSessionPark atomic.Pointer[func(wsRoot string)]
+
+// editIdle is how long a session may go without an edit before background
+// checks stop and the daemon gives back the memory only this session needed.
+const editIdle = 10 * time.Minute
+
+func (s *server) now() time.Time {
+	if s.cfg.now != nil {
+		return s.cfg.now()
+	}
+	return time.Now()
+}
+
+func (s *server) editIdleExpired() bool {
+	last := s.lastEditAt.Load()
+	return last != 0 && s.now().Sub(time.Unix(0, last)) >= editIdle
+}
+
 // idleNow reports whether the session is idle and then records the
 // skipped work, under idleMu: a request at the same time either ends the
 // idle time first or finds the record (asked).
 func (s *server) idleNow() bool {
 	s.idleMu.Lock()
-	defer s.idleMu.Unlock()
-	if !s.idle() {
+	editIdleNow := s.editParked || s.editIdleExpired()
+	reqIdleNow := s.idle()
+	if !editIdleNow && !reqIdleNow {
+		s.idleMu.Unlock()
 		return false
 	}
 	if f := onIdleSkip.Load(); f != nil {
 		(*f)()
 	}
 	s.idleMissed = true // the next request runs it again (asked)
+	needPark := editIdleNow && !s.editParked
+	s.idleMu.Unlock()
+	if needPark {
+		go s.park()
+	}
 	return true
 }
 
@@ -167,27 +200,218 @@ func (s *server) idle() bool {
 		after = f()
 	}
 	last := s.lastAsk.Load()
-	return last != 0 && time.Since(time.Unix(0, last)) > after
+	return last != 0 && s.now().Sub(time.Unix(0, last)) > after
 }
 
 // asked records a message that shows a client at work: a request, or an
 // edit of a document. Watch events do not count: other tools make them.
-// After an idle time that skipped work, the session reloads (resync).
+// Read-only requests do not reset the 10-minute edit-idle clock while the
+// session is active, but once parked (or expired) any edit or request wakes
+// the session and reloads (resync).
 func (s *server) asked(m *message) {
-	switch {
-	case len(m.ID) != 0 && m.Method != "":
-	case m.Method == "textDocument/didOpen", m.Method == "textDocument/didChange",
-		m.Method == "textDocument/didSave", m.Method == "textDocument/didClose":
-	default:
+	isReq := len(m.ID) != 0 && m.Method != ""
+	isEdit := m.Method == "textDocument/didOpen" || m.Method == "textDocument/didChange" || m.Method == "textDocument/didSave"
+	isClose := m.Method == "textDocument/didClose"
+	if !isReq && !isEdit && !isClose {
 		return
 	}
+	now := s.now().UnixNano()
 	s.idleMu.Lock()
-	s.lastAsk.Store(time.Now().UnixNano())
-	missed := s.idleMissed
+	s.lastAsk.Store(now)
+	wasParked := s.editParked
+	expired := s.editIdleExpired()
+	if isEdit || ((isReq || isClose) && (wasParked || expired)) {
+		s.lastEditAt.Store(now)
+		s.editParked = false
+	}
+	missed := s.idleMissed || wasParked
 	s.idleMissed = false
 	s.idleMu.Unlock()
 	if missed && !s.noBackground() {
 		go s.resync()
+	}
+}
+
+// parkIdleSessions parks every live session that has seen no edit for
+// editIdle and releases memory that only that session needed.
+func (sh *Shared) parkIdleSessions() {
+	h := &sh.heap
+	h.mu.Lock()
+	sessions := slices.Collect(maps.Keys(h.sessions))
+	h.mu.Unlock()
+	for _, s := range sessions {
+		s.idleMu.Lock()
+		need := !s.editParked && s.editIdleExpired()
+		s.idleMu.Unlock()
+		if need {
+			s.park()
+		}
+	}
+}
+
+// park stops background work for a session without an edit for editIdle
+// and gives back the memory that only this session needed.
+func (s *server) park() {
+	defer s.guard("park")
+	s.mu.Lock()
+	s.idleMu.Lock()
+	if s.editParked || !s.editIdleExpired() {
+		s.idleMu.Unlock()
+		s.mu.Unlock()
+		return
+	}
+	s.editParked = true
+	s.idleMissed = true
+	s.idleMu.Unlock()
+
+	s.cancelImportersLocked()
+	for k, t := range s.timers {
+		t.Stop()
+		delete(s.timers, k)
+	}
+
+	env := envKey(s.cfg.Env)
+	rk := env + "\x00" + s.wsRoot
+	wsRoot := s.wsRoot
+	graphKeys := map[string]bool{}
+	if s.wsRoot != "" {
+		graphKeys[s.wsRoot+"\x00"+env] = true
+	}
+	for _, root := range s.roots {
+		if root != "" {
+			graphKeys[root+"\x00"+env] = true
+		}
+	}
+	if s.realm != nil {
+		if s.realm.root != "" {
+			graphKeys[s.realm.root+"\x00"+env] = true
+		}
+		if s.realm.base != nil && s.realm.base.root != "" {
+			graphKeys[s.realm.base.root+"\x00"+env] = true
+		}
+	}
+	slotPrefix := fmt.Sprintf("%p\x00", s)
+
+	// Clear session-private caches; open documents stay in s.docs.
+	s.realm = nil
+	s.cache = nil
+	s.metas = map[string]*pkgMeta{}
+	s.parsed = map[string]*ast.File{}
+	s.pfset = token.NewFileSet()
+	s.srcPkgs = nil
+	s.dirImps = nil
+	s.worker = map[string]map[string][]diag{}
+	s.workerVer = map[string]map[string]int{}
+	for id := range s.wgen {
+		s.wgen[id]++
+	}
+	s.mu.Unlock()
+
+	if s.cfg.Shared != nil {
+		s.cfg.Shared.releaseSessionMemory(s, slotPrefix, rk, graphKeys)
+	}
+	if f := onSessionPark.Load(); f != nil {
+		(*f)(wsRoot)
+	}
+}
+
+// releaseSessionMemory drops shared checks, realms, and workspace graphs
+// that only s needed (no other active, unparked session uses them).
+func (sh *Shared) releaseSessionMemory(s *server, slotPrefix, rk string, graphKeys map[string]bool) {
+	sh.rootMu.Lock()
+	rootsSnap := maps.Clone(sh.roots)
+	sh.rootMu.Unlock()
+
+	if r := rootsSnap[rk]; r != "" {
+		env, _, _ := strings.Cut(rk, "\x00")
+		graphKeys[r+"\x00"+env] = true
+	}
+
+	sh.heap.mu.Lock()
+	others := make([]*server, 0, len(sh.heap.sessions))
+	for other := range sh.heap.sessions {
+		if other != s {
+			others = append(others, other)
+		}
+	}
+	sh.heap.mu.Unlock()
+
+	otherRealms := map[string]bool{}
+	otherGraphs := map[string]bool{}
+	otherChecks := map[string]bool{}
+	for _, other := range others {
+		other.idleMu.Lock()
+		parked := other.editParked
+		other.idleMu.Unlock()
+		if parked {
+			continue
+		}
+		other.mu.Lock()
+		oEnv := envKey(other.cfg.Env)
+		oRK := oEnv + "\x00" + other.wsRoot
+		otherRealms[oRK] = true
+		if other.wsRoot != "" {
+			otherGraphs[other.wsRoot+"\x00"+oEnv] = true
+		}
+		if r := rootsSnap[oRK]; r != "" {
+			otherGraphs[r+"\x00"+oEnv] = true
+		}
+		for _, r := range other.roots {
+			if r != "" {
+				otherGraphs[r+"\x00"+oEnv] = true
+			}
+		}
+		if other.realm != nil {
+			if other.realm.root != "" {
+				otherGraphs[other.realm.root+"\x00"+oEnv] = true
+			}
+			if other.realm.base != nil && other.realm.base.root != "" {
+				otherGraphs[other.realm.base.root+"\x00"+oEnv] = true
+			}
+		}
+		for _, e := range other.cache {
+			otherChecks[e.skey] = true
+		}
+		other.mu.Unlock()
+	}
+
+	dropped := false
+	sh.mu.Lock()
+	before := len(sh.checks)
+	sh.checks = slices.DeleteFunc(sh.checks, func(e sharedCheck) bool {
+		return strings.HasPrefix(e.slot, slotPrefix) && !otherChecks[e.skey]
+	})
+	if len(sh.checks) < before {
+		dropped = true
+	}
+	if !otherRealms[rk] {
+		if _, ok := sh.realms[rk]; ok {
+			delete(sh.realms, rk)
+			dropped = true
+		}
+	}
+	sh.mu.Unlock()
+
+	if sh.idx != nil && len(graphKeys) > 0 {
+		sh.idx.mu.Lock()
+		for gk := range graphKeys {
+			if otherGraphs[gk] {
+				continue
+			}
+			if e, ok := sh.idx.graphs[gk]; ok {
+				delete(sh.idx.graphs, gk)
+				if e != nil && e.g != nil {
+					delete(sh.idx.keys, e.g)
+				}
+				dropped = true
+			}
+		}
+		sh.idx.mu.Unlock()
+	}
+
+	if dropped {
+		runtime.GC()
+		debug.FreeOSMemory()
 	}
 }
 

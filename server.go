@@ -54,6 +54,8 @@ type Config struct {
 	// importerAfter, if set, gives the quiet time before closed importer
 	// checks start in place of importerQuiet (tests).
 	importerAfter func() time.Duration
+	// now, if set, replaces time.Now for session idle clocks (tests).
+	now func() time.Time
 	// writeTimeout, if set, bounds each write to a client connection
 	// (tests).
 	writeTimeout time.Duration
@@ -250,11 +252,15 @@ type server struct {
 	wgen    map[string]int               // package ID -> generation of the worker run
 	pgen    map[string]int               // package ID -> generation of the live diagnostics
 	// lastAsk is when the client last asked (asked), in Unix ns;
-	// idleMissed: background work was skipped as idle since. idleMu
-	// orders the two (idleNow).
+	// lastEditAt is when the client last edited (or woke from edit-idle);
+	// idleMissed: background work was skipped as idle since;
+	// editParked: the session went editIdle without an edit and released
+	// its memory. idleMu orders them.
 	lastAsk    atomic.Int64
+	lastEditAt atomic.Int64
 	idleMu     sync.Mutex
 	idleMissed bool
+	editParked bool
 	wdone      map[string]int             // package ID -> generation of the last worker result
 	shown      map[string]bool            // files with diagnostics published
 	timers     map[string]*time.Timer     // package ID -> pending diagnose
@@ -351,7 +357,9 @@ func Serve(cfg Config, in io.Reader, out io.Writer) error {
 		worker: map[string]map[string][]diag{}, wgen: map[string]int{}, pgen: map[string]int{}, wdone: map[string]int{}, shown: map[string]bool{}, timers: map[string]*time.Timer{},
 		files: map[string]map[string]bool{}, parsed: map[string]*ast.File{}, pfset: token.NewFileSet(), roots: map[string]string{}, pubVer: map[string]int{}, impQueue: map[string]bool{}, lastImpAPI: map[string]string{}, lastFarImpAPI: map[string]string{}, diagBusy: map[string]*diagRun{}, workBusy: map[string]*workRun{}, workerVer: map[string]map[string]int{}}
 	s.end = make(chan struct{})
-	s.lastAsk.Store(time.Now().UnixNano())
+	nowNs := s.now().UnixNano()
+	s.lastAsk.Store(nowNs)
+	s.lastEditAt.Store(nowNs)
 	defer s.stopTimers()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.ctx = ctx
