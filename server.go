@@ -2356,18 +2356,29 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 			queue = append(queue, r)
 		}
 	}
-	var near, far []*pkgMeta
+	var nearShown, nearClean, farShown, farClean []*pkgMeta
 	s.mu.Lock()
 	allOpen := func(m *pkgMeta) bool {
 		return len(m.Files) > 0 && !slices.ContainsFunc(m.Files, func(f string) bool { return s.docs[f] == nil })
+	}
+	hasShown := func(m *pkgMeta) bool {
+		return slices.ContainsFunc(m.Files, func(f string) bool { return s.shown[f] })
 	}
 	for head := 0; head < len(queue); head++ {
 		id := queue[head]
 		if w := g.pkgs[id]; w != nil && w.main && !allOpen(w.meta) {
 			if direct[id] {
-				near = append(near, w.meta)
+				if hasShown(w.meta) {
+					nearShown = append(nearShown, w.meta)
+				} else {
+					nearClean = append(nearClean, w.meta)
+				}
 			} else {
-				far = append(far, w.meta)
+				if hasShown(w.meta) {
+					farShown = append(farShown, w.meta)
+				} else {
+					farClean = append(farClean, w.meta)
+				}
 			}
 		}
 		rdeps := slices.Clone(g.rdeps[id])
@@ -2383,12 +2394,15 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 	s.mu.Unlock()
 
 	if needDirect {
+		slices.SortFunc(nearShown, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
+		nearShown = byMentions(nearShown, meta.Name, names)
+		slices.SortFunc(nearClean, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
+		nearClean = byMentions(nearClean, meta.Name, names)
+		if len(nearClean) > maxDirectImporters {
+			nearClean = nearClean[:maxDirectImporters]
+		}
+		near := append(nearShown, nearClean...)
 		if len(near) > 0 {
-			slices.SortFunc(near, func(a, b *pkgMeta) int { return cmp.Compare(a.ID, b.ID) })
-			near = byMentions(near, meta.Name, names)
-			if len(near) > maxDirectImporters {
-				near = near[:maxDirectImporters]
-			}
 			s.cfg.Log("checking %d direct importers of %s", len(near), meta.Path)
 			prep, ok := s.prepareImporterWorker(impCtx, near)
 			if !ok {
@@ -2496,12 +2510,18 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 		s.mu.Unlock()
 	}
 
-	if needFar {
+	if needFar || (needDirect && len(farShown) > 0) {
 		if impCtx.Err() != nil || s.noBackground() {
 			return false
 		}
-		if len(far) > maxFarImporters {
-			far = far[:maxFarImporters]
+		var far []*pkgMeta
+		if needFar {
+			if len(farClean) > maxFarImporters {
+				farClean = farClean[:maxFarImporters]
+			}
+			far = append(farShown, farClean...)
+		} else {
+			far = farShown
 		}
 		if len(far) > 0 {
 			s.cfg.Log("checking %d far importers of %s", len(far), meta.Path)
@@ -2513,13 +2533,15 @@ func (s *server) diagnoseImporters(impCtx context.Context, path string, saved bo
 				return false
 			}
 		}
-		s.mu.Lock()
-		if impCtx.Err() != nil || s.noBackground() {
+		if needFar {
+			s.mu.Lock()
+			if impCtx.Err() != nil || s.noBackground() {
+				s.mu.Unlock()
+				return false
+			}
+			s.lastFarImpAPI[meta.ID] = curAPI
 			s.mu.Unlock()
-			return false
 		}
-		s.lastFarImpAPI[meta.ID] = curAPI
-		s.mu.Unlock()
 	}
 	if f := onImporterDone.Load(); f != nil {
 		(*f)(path, true)

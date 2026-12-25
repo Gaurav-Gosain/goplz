@@ -709,3 +709,95 @@ func TestImporterOneAtATimeAcrossDaemon(t *testing.T) {
 		t.Errorf("peak concurrent importer runs across daemon = %d, want 1", gotPeak)
 	}
 }
+
+// TestImporterClearsAllShownErrors verifies that closed importers already
+// showing errors from earlier runs are checked first and outside the 10/20
+// caps so restoring the API clears all 15 errors.
+func TestImporterClearsAllShownErrors(t *testing.T) {
+	env := testEnv(t)
+	aGood := "package a\n\nfunc F() int { return 1 }\n\nfunc G() int { return 2 }\n\nfunc H() int { return 3 }\n"
+	aBreakF := "package a\n\nfunc F() string { return \"x\" }\n\nfunc G() int { return 2 }\n\nfunc H() int { return 3 }\n"
+	aBreakBoth := "package a\n\nfunc F() string { return \"x\" }\n\nfunc G() string { return \"y\" }\n\nfunc H() int { return 3 }\n"
+	tree := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aGood,
+	}
+	var brokenFiles []string
+	// 10 importers call F, 5 call G (15 total > maxDirectImporters=10), 5 call H.
+	for i := range 10 {
+		p := fmt.Sprintf("f%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V int = a.F()\n", p)
+	}
+	for i := range 5 {
+		p := fmt.Sprintf("g%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V int = a.G()\n", p)
+	}
+	for i := range 5 {
+		p := fmt.Sprintf("h%02d", i)
+		tree[p+"/"+p+".go"] = fmt.Sprintf("package %s\n\nimport \"example.com/m/a\"\n\nvar V int = a.H()\n", p)
+	}
+	dir := writeTree(t, tree)
+	aFile := filepath.Join(dir, "a", "a.go")
+	for i := range 10 {
+		p := fmt.Sprintf("f%02d", i)
+		brokenFiles = append(brokenFiles, filepath.Join(dir, p, p+".go"))
+	}
+	for i := range 5 {
+		p := fmt.Sprintf("g%02d", i)
+		brokenFiles = append(brokenFiles, filepath.Join(dir, p, p+".go"))
+	}
+
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	c := startServerWith(t, Config{
+		Env:           env,
+		importerAfter: func() time.Duration { return 30 * time.Millisecond },
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.call("workspace/symbol", map[string]any{"query": "F"})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aGood}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	// Step 1: break F -> 10 importers (f00..f09) show errors.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aBreakF}}})
+	select {
+	case <-doneCh:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("step 1 importer check did not finish\n%s", goroutines())
+	}
+	for _, f := range brokenFiles[:10] {
+		c.waitDiags(f, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+	}
+
+	// Step 2: also break G -> 5 more importers (g00..g04) show errors (15 total).
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 3},
+		"contentChanges": []any{map[string]any{"text": aBreakBoth}}})
+	select {
+	case <-doneCh:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("step 2 importer check did not finish\n%s", goroutines())
+	}
+	for _, f := range brokenFiles[10:] {
+		c.waitDiags(f, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.G()") })
+	}
+
+	// Step 3: restore the API -> all 15 shown errors must clear.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 4},
+		"contentChanges": []any{map[string]any{"text": aGood}}})
+	select {
+	case <-doneCh:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("step 3 importer check did not finish\n%s", goroutines())
+	}
+	for _, f := range brokenFiles {
+		c.waitDiags(f, func(ds []map[string]any) bool { return len(ds) == 0 })
+	}
+}
