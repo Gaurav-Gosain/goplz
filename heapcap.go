@@ -162,9 +162,9 @@ const sessionIdle = 2 * time.Minute
 // idle reports whether the client of the session asked nothing for
 // sessionIdle.
 func (s *server) idle() bool {
-	after := s.cfg.idleAfter
-	if after <= 0 {
-		after = sessionIdle
+	after := sessionIdle
+	if f := s.cfg.idleAfter; f != nil {
+		after = f()
 	}
 	last := s.lastAsk.Load()
 	return last != 0 && time.Since(time.Unix(0, last)) > after

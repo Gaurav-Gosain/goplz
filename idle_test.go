@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+// idleTime is an idle time that a test changes: long while the test wants
+// the background work to run, short while it wants an idle session. With
+// one short time for the whole test, a loaded host fails it: the go list
+// that a request starts outlasts the idle time, and the session is right
+// to skip the rest of the work.
+type idleTime struct{ ns atomic.Int64 }
+
+func (i *idleTime) set(d time.Duration) { i.ns.Store(int64(d)) }
+
+func (i *idleTime) get() time.Duration { return time.Duration(i.ns.Load()) }
+
 // TestIdleSessionNoBackground: a session with no client request for the
 // idle time runs no background work: a worker run that a timer starts
 // after it does not run. The next request brings the work back.
@@ -21,23 +32,25 @@ func TestIdleSessionNoBackground(t *testing.T) {
 		runs.Add(1)
 		return CheckResult{}, nil
 	}
-	c := startServerWith(t, Config{Env: env, Worker: worker, Indexer: noIndexer, idleAfter: time.Second})
+	var idle idleTime
+	idle.set(time.Hour)
+	c := startServerWith(t, Config{Env: env, Worker: worker, Indexer: noIndexer, idleAfter: idle.get})
 	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	c.notify("initialized", map[string]any{})
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": src}})
 	symbols := func() {
 		c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
 	}
-	// Requests keep the session active until the first worker run.
 	deadline := time.Now().Add(30 * time.Second)
 	for runs.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("no worker run in 30 s of requests\n%s", goroutines())
+			t.Fatalf("no worker run 30 s after the open\n%s", goroutines())
 		}
-		symbols()
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	time.Sleep(500 * time.Millisecond)
+	symbols() // the session is active when the idle time gets short
+	idle.set(time.Second)
 	// An edit inside a body starts the worker 2 s later: the session is
 	// idle by then.
 	before := runs.Load()
@@ -47,6 +60,7 @@ func TestIdleSessionNoBackground(t *testing.T) {
 	if n := runs.Load() - before; n != 0 {
 		t.Errorf("%d worker runs in an idle session, want 0", n)
 	}
+	idle.set(time.Hour)
 	symbols() // a request: the session is active again
 	deadline = time.Now().Add(15 * time.Second)
 	for runs.Load() == before {
@@ -71,7 +85,9 @@ func TestIdleWakeRace(t *testing.T) {
 		runs.Add(1)
 		return CheckResult{}, nil
 	}
-	c := startServerWith(t, Config{Env: env, Worker: worker, Indexer: noIndexer, idleAfter: time.Second})
+	var idle idleTime
+	idle.set(time.Hour)
+	c := startServerWith(t, Config{Env: env, Worker: worker, Indexer: noIndexer, idleAfter: idle.get})
 	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
 	c.notify("initialized", map[string]any{})
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": src}})
@@ -81,12 +97,13 @@ func TestIdleWakeRace(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for runs.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("no worker run in 30 s of requests\n%s", goroutines())
+			t.Fatalf("no worker run 30 s after the open\n%s", goroutines())
 		}
-		symbols()
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	time.Sleep(500 * time.Millisecond)
+	symbols() // the session is active when the idle time gets short
+	idle.set(time.Second)
 	decided := make(chan struct{})
 	woke := make(chan struct{})
 	var first atomic.Bool
@@ -111,6 +128,7 @@ func TestIdleWakeRace(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("the session did not find itself idle in 15 s\n%s", goroutines())
 	}
+	idle.set(time.Hour) // the work that the request brings back may be slow
 	go func() {
 		symbols() // the one request
 		close(woke)

@@ -48,8 +48,9 @@ type Config struct {
 	// removeTemp, if set, removes the session's temp directory in place of
 	// os.RemoveAll (tests).
 	removeTemp func(string) error
-	// idleAfter, if set, replaces sessionIdle (tests).
-	idleAfter time.Duration
+	// idleAfter, if set, gives the idle time in place of sessionIdle
+	// (tests: they change it during a session).
+	idleAfter func() time.Duration
 	// writeTimeout, if set, bounds each write to a client connection
 	// (tests).
 	writeTimeout time.Duration
