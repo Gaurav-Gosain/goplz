@@ -893,3 +893,74 @@ func TestImporterClearsAllShownErrors(t *testing.T) {
 		c.waitDiags(f, func(ds []map[string]any) bool { return len(ds) == 0 })
 	}
 }
+
+// TestImporterSurvivesResync verifies that a heap-pause or idle resync
+// inside the quiet window does not drop pending closed-importer checks.
+func TestImporterSurvivesResync(t *testing.T) {
+	env := testEnv(t)
+	aOld := "package a\n\nfunc F() int { return 1 }\n"
+	aBroken := "package a\n\nfunc F() string { return \"x\" }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a/a.go": aOld,
+		"c/c.go": "package c\n\nimport \"example.com/m/a\"\n\nvar Y int = a.F()\n",
+	})
+	aFile := filepath.Join(dir, "a", "a.go")
+	cFile := filepath.Join(dir, "c", "c.go")
+
+	sh := NewShared()
+	var heap atomic.Uint64
+	var reads atomic.Int64
+	heap.Store(64 << 20)
+	sh.heapSource = func() uint64 {
+		reads.Add(1)
+		return heap.Load()
+	}
+	sh.heapEvery = 10 * time.Millisecond
+	setHeap := func(v uint64) {
+		heap.Store(v)
+		r0 := reads.Load()
+		deadline := time.Now().Add(5 * time.Second)
+		for reads.Load() < r0+3 {
+			if time.Now().After(deadline) {
+				t.Fatalf("heap sampler did not step")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	doneCh := make(chan bool, 10)
+	hook := func(p string, ran bool) {
+		if p == aFile {
+			doneCh <- ran
+		}
+	}
+	oldHook := onImporterDone.Swap(&hook)
+	t.Cleanup(func() { onImporterDone.Store(oldHook) })
+
+	var delayNs atomic.Int64
+	delayNs.Store(int64(time.Hour))
+	c := startServerWith(t, Config{
+		Env:           env,
+		Shared:        sh,
+		importerAfter: func() time.Duration { return time.Duration(delayNs.Load()) },
+	})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "languageId": "go", "version": 1, "text": aOld}})
+	c.waitDiags(aFile, func(ds []map[string]any) bool { return len(ds) == 0 })
+
+	// Edit breaks c; while waiting in the quiet window, trigger a pause + resync.
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile), "version": 2},
+		"contentChanges": []any{map[string]any{"text": aBroken}}})
+	c.call("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": pathURI(aFile)}})
+	setHeap(3 << 30)
+	delayNs.Store(int64(30 * time.Millisecond))
+	setHeap(64 << 20) // triggers resync
+
+	select {
+	case <-doneCh:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("pending importer check did not run after resync\n%s", goroutines())
+	}
+	c.waitDiags(cFile, func(ds []map[string]any) bool { return hasMsg(ds, "cannot use a.F()") })
+}

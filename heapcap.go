@@ -445,7 +445,23 @@ func (s *server) resync() {
 	s.metas = map[string]*pkgMeta{}
 	s.cache = nil
 	s.cancelImportersLocked()
-	s.impQueue = map[string]bool{}
+	s.lastImpAPI = map[string]string{}
+	s.lastFarImpAPI = map[string]string{}
+	for p, d := range s.docs {
+		if !strings.HasSuffix(p, "_test.go") && d.everDeclChanged {
+			if _, ok := s.impQueue[p]; !ok {
+				s.impQueue[p] = false
+			}
+		}
+	}
+	reschedImp := len(s.impQueue) > 0
+	impGen := s.editGen
+	var impDelay time.Duration
+	if reschedImp {
+		if rem := s.importerDelay() - time.Since(s.lastEdit); rem > 0 {
+			impDelay = rem
+		}
+	}
 	for id := range s.wgen {
 		s.wgen[id]++
 	}
@@ -461,6 +477,9 @@ func (s *server) resync() {
 	s.mu.Unlock()
 	for _, p := range paths {
 		s.schedule(p, 0, true)
+	}
+	if reschedImp {
+		s.scheduleImporters(impGen, impDelay)
 	}
 }
 
