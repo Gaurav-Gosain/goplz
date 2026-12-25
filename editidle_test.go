@@ -111,7 +111,7 @@ func TestEditIdleParksAndReleasesMemory(t *testing.T) {
 
 	cA := startSess(dirA, fileA, clockA, workerA)
 	cB := startSess(dirB, fileB, clockB, workerBC)
-	cC := startSess(dirB, fileB, clockC, workerBC)
+	_ = startSess(dirB, fileB, clockC, workerBC)
 	// Drain initial worker run of A.
 	select {
 	case <-wokeA:
