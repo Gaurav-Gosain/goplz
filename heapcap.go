@@ -379,7 +379,7 @@ func (sh *Shared) releaseSessionMemory(s *server, slotPrefix, rk string, graphKe
 	sh.mu.Lock()
 	before := len(sh.checks)
 	sh.checks = slices.DeleteFunc(sh.checks, func(e sharedCheck) bool {
-		return strings.HasPrefix(e.slot, slotPrefix) && !otherChecks[e.skey]
+		return strings.HasPrefix(e.slot, slotPrefix) && !otherChecks[e.key]
 	})
 	if len(sh.checks) < before {
 		dropped = true

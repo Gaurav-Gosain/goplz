@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	goimporter "go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -20,6 +19,19 @@ import (
 )
 
 func TestExportedAPIHash(t *testing.T) {
+	mockImporter := importerFunc(func(p string) (*types.Package, error) {
+		name := p[strings.LastIndex(p, "/")+1:]
+		pkg := types.NewPackage(p, name)
+		sc := pkg.Scope()
+		tn := types.NewTypeName(token.NoPos, pkg, "T", nil)
+		types.NewNamed(tn, types.Typ[types.Int], nil)
+		sc.Insert(tn)
+		anyT := types.Universe.Lookup("any").Type()
+		sig := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, pkg, "x", anyT)), nil, false)
+		sc.Insert(types.NewFunc(token.NoPos, pkg, "Use", sig))
+		pkg.MarkComplete()
+		return pkg, nil
+	})
 	hash := func(files map[string]string) string {
 		t.Helper()
 		fset := token.NewFileSet()
@@ -38,10 +50,10 @@ func TestExportedAPIHash(t *testing.T) {
 			}
 			afs = append(afs, af)
 		}
-		conf := types.Config{Importer: goimporter.Default()}
+		conf := types.Config{Importer: mockImporter}
 		pkg, err := conf.Check("example.com/m/a", fset, afs, nil)
 		if err != nil {
-			return ""
+			t.Fatalf("type check failed: %v", err)
 		}
 		return exportedAPIHash(pkg)
 	}
@@ -49,7 +61,7 @@ func TestExportedAPIHash(t *testing.T) {
 	base := map[string]string{
 		"a.go": `package a
 
-import "fmt"
+import "example.com/dep/fmt"
 
 type Exported struct {
 	N int
@@ -61,7 +73,7 @@ type Node[T any] struct {
 }
 
 func F(x int) int {
-	fmt.Println(x)
+	fmt.Use(x)
 	return helper(x)
 }
 
@@ -90,7 +102,7 @@ const (
 			map[string]string{
 				"a.go": `package a
 
-import "fmt"
+import "example.com/dep/fmt"
 
 // Exported doc.
 type Exported struct {
@@ -104,7 +116,7 @@ type Node[T any] struct {
 
 func F(x int) int {
 	// changed body
-	fmt.Printf("%d\n", x+2)
+	fmt.Use(x + 2)
 	return x * 2
 }
 
@@ -125,8 +137,8 @@ const (
 				"a.go": `package a
 
 import (
-	"fmt"
-	"strings"
+	"example.com/dep/fmt"
+	"example.com/dep/str"
 )
 
 type Exported struct {
@@ -139,7 +151,8 @@ type Node[T any] struct {
 }
 
 func F(x int) int {
-	fmt.Println(strings.Repeat("x", x))
+	fmt.Use(x)
+	str.Use(x)
 	return 0
 }
 
@@ -240,6 +253,17 @@ const (
 	}
 	if embed1 == embed3 {
 		t.Error("changing unexported func referenced by exported var did not change exported API hash")
+	}
+
+	// Import path changed for a type used in exported signature.
+	imp1 := hash(map[string]string{
+		"a.go": "package a\n\nimport foo \"example.com/v1/foo\"\n\nfunc F() foo.T { return 0 }\n",
+	})
+	imp2 := hash(map[string]string{
+		"a.go": "package a\n\nimport foo \"example.com/v2/foo\"\n\nfunc F() foo.T { return 0 }\n",
+	})
+	if imp1 == imp2 {
+		t.Error("changing import path used by exported signature did not change exported API hash")
 	}
 
 	// Type error returns empty hash (forces importer check).
