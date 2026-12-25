@@ -997,6 +997,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 	return func(req IndexRequest) ([]*Index, error) {
 		cmd := exec.Command(argv[0], argv[1:]...)
+		setProcGroup(cmd)
 		in, _ := json.Marshal(req)
 		cmd.Stdin = bytes.NewReader(in)
 		// The worker's stderr also goes to the daemon's: a stack dump of a
@@ -1026,9 +1027,9 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 					return
 				case <-t.C:
 					if time.Since(time.Unix(0, pr.last.Load())) > indexStall {
-						_ = cmd.Process.Signal(dumpSignal)
+						_ = signalProcGroup(cmd.Process, dumpSignal)
 						time.Sleep(5 * time.Second)
-						_ = cmd.Process.Kill()
+						_ = killProcGroup(cmd.Process)
 						return
 					}
 				}

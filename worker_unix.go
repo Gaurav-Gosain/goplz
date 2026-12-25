@@ -3,6 +3,7 @@
 package goplz
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -12,9 +13,23 @@ import (
 func setProcGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return killProcGroup(cmd.Process)
 	}
+}
+
+func signalProcGroup(p *os.Process, sig os.Signal) error {
+	if p == nil {
+		return nil
+	}
+	if s, ok := sig.(syscall.Signal); ok {
+		return syscall.Kill(-p.Pid, s)
+	}
+	return p.Signal(sig)
+}
+
+func killProcGroup(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	return syscall.Kill(-p.Pid, syscall.SIGKILL)
 }
