@@ -8,10 +8,17 @@ import (
 	"syscall"
 )
 
-// setProcGroup puts a worker command in its own process group so cancelling
-// its context kills the worker and any go command it started.
-func setProcGroup(cmd *exec.Cmd) {
+// setPgid puts cmd in its own process group without setting cmd.Cancel,
+// for commands created with exec.Command rather than exec.CommandContext.
+func setPgid(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+// setProcGroup puts a context-cancelled worker command in its own process
+// group so cancelling its context kills the worker and any go command it
+// started.
+func setProcGroup(cmd *exec.Cmd) {
+	setPgid(cmd)
 	cmd.Cancel = func() error {
 		return killProcGroup(cmd.Process)
 	}

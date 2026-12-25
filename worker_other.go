@@ -7,6 +7,8 @@ import (
 	"os/exec"
 )
 
+func setPgid(cmd *exec.Cmd) {}
+
 func setProcGroup(cmd *exec.Cmd) {}
 
 func signalProcGroup(p *os.Process, sig os.Signal) error {
