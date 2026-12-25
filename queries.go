@@ -1017,19 +1017,27 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 		// session, and without this a hung worker hung the session for good.
 		pr := &progressReader{r: out}
 		pr.last.Store(time.Now().UnixNano())
+		stall := indexStall
 		stop := make(chan struct{})
+		watchDone := make(chan struct{})
 		go func() {
-			t := time.NewTicker(indexStall / 4)
+			defer close(watchDone)
+			t := time.NewTicker(stall / 4)
 			defer t.Stop()
 			for {
 				select {
 				case <-stop:
 					return
 				case <-t.C:
-					if time.Since(time.Unix(0, pr.last.Load())) > indexStall {
+					if time.Since(time.Unix(0, pr.last.Load())) > stall {
 						_ = signalProcGroup(cmd.Process, dumpSignal)
-						time.Sleep(5 * time.Second)
-						_ = killProcGroup(cmd.Process)
+						timer := time.NewTimer(5 * time.Second)
+						select {
+						case <-stop:
+							timer.Stop()
+						case <-timer.C:
+							_ = killProcGroup(cmd.Process)
+						}
 						return
 					}
 				}
@@ -1038,6 +1046,7 @@ func ExecIndexer(argv []string) func(IndexRequest) ([]*Index, error) {
 		idxs, derr := decodeIndexes(pr)
 		err = cmd.Wait()
 		close(stop)
+		<-watchDone
 		if err != nil {
 			e := errb.String()
 			if len(e) > 4000 {
