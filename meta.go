@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // pkgMeta is what the server knows of one package variant from go list.
@@ -159,6 +160,8 @@ func goCmd1(ctx context.Context, env []string, dir string, args ...string) ([]by
 		}
 	}
 	cmd := exec.CommandContext(ctx, "go", args...)
+	setProcGroup(cmd)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	cmd.Env = env
 	var out, errb bytes.Buffer
