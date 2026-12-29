@@ -499,6 +499,36 @@ func (s *server) endSession() {
 	})
 }
 
+// replyQuery evaluates a read-only request while holding the session lock.
+// A query can leave caches or its shared realm partly updated, but it does
+// not change the open documents. Drop those caches and answer an internal
+// error so the same editor session can rebuild them on its next request.
+func (s *server) replyQuery(m *message, query func() (any, error)) {
+	result, err := func() (result any, err error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		defer func() {
+			if e := recover(); e != nil {
+				if !m.isRequest() {
+					panic(e)
+				}
+				s.cfg.Log("panic in %s: %v\n%s", m.Method, e, debug.Stack())
+				s.dropRealm()
+				s.staleGraphs()
+				s.cache = nil
+				s.metas = map[string]*pkgMeta{}
+				s.parsed = map[string]*ast.File{}
+				s.pfset = token.NewFileSet()
+				s.srcPkgs, s.dirImps = nil, nil
+				s.roots = map[string]string{}
+				result, err = nil, fmt.Errorf("internal error in %s: %v", m.Method, e)
+			}
+		}()
+		return query()
+	}()
+	s.reply(m, result, err)
+}
+
 func (s *server) handle(m *message) {
 	defer func() {
 		if e := recover(); e != nil {
@@ -760,39 +790,33 @@ func (s *server) handle(m *message) {
 		s.srcPkgs, s.dirImps = nil, nil
 		s.mu.Unlock()
 	case "textDocument/definition":
-		s.mu.Lock()
-		res, err := s.definition(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.definition(path, p.Position)
+		})
 	case "textDocument/typeDefinition":
-		s.mu.Lock()
-		res, err := s.typeDefinition(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.typeDefinition(path, p.Position)
+		})
 	case "textDocument/documentHighlight":
-		s.mu.Lock()
-		res, err := s.documentHighlight(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.documentHighlight(path, p.Position)
+		})
 	case "textDocument/signatureHelp":
-		s.mu.Lock()
-		res, err := s.signatureHelp(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.signatureHelp(path, p.Position)
+		})
 	case "textDocument/formatting":
-		s.mu.Lock()
-		res, err := s.formatting(path)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.formatting(path)
+		})
 	case "textDocument/rangeFormatting":
 		var rp struct {
 			Range lspRange `json:"range"`
 		}
 		_ = json.Unmarshal(m.Params, &rp)
-		s.mu.Lock()
-		res, err := s.rangeFormatting(path, rp.Range)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.rangeFormatting(path, rp.Range)
+		})
 	case "textDocument/codeAction":
 		var cp struct {
 			Range   lspRange `json:"range"`
@@ -802,29 +826,25 @@ func (s *server) handle(m *message) {
 			} `json:"context"`
 		}
 		_ = json.Unmarshal(m.Params, &cp)
-		s.mu.Lock()
-		res, err := s.codeActions(p.TextDocument.URI, path, cp.Range, cp.Context.Only, cp.Context.TriggerKind == 1)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.codeActions(p.TextDocument.URI, path, cp.Range, cp.Context.Only, cp.Context.TriggerKind == 1)
+		})
 	case "workspace/symbol":
 		var wp struct {
 			Query string `json:"query"`
 		}
 		_ = json.Unmarshal(m.Params, &wp)
-		s.mu.Lock()
-		res, err := s.workspaceSymbols(wp.Query)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.workspaceSymbols(wp.Query)
+		})
 	case "textDocument/documentSymbol":
-		s.mu.Lock()
-		res, err := s.documentSymbols(path)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.documentSymbols(path)
+		})
 	case "textDocument/completion":
-		s.mu.Lock()
-		res, err := s.completion(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.completion(path, p.Position)
+		})
 	case "textDocument/references":
 		var rp struct {
 			Context struct {
@@ -832,125 +852,108 @@ func (s *server) handle(m *message) {
 			} `json:"context"`
 		}
 		_ = json.Unmarshal(m.Params, &rp)
-		s.mu.Lock()
-		res, err := s.references(path, p.Position, rp.Context.IncludeDeclaration)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.references(path, p.Position, rp.Context.IncludeDeclaration)
+		})
 	case "textDocument/implementation":
-		s.mu.Lock()
-		res, err := s.implementation(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.implementation(path, p.Position)
+		})
 	case "textDocument/rename":
 		var rp struct {
 			NewName string `json:"newName"`
 		}
 		_ = json.Unmarshal(m.Params, &rp)
-		s.mu.Lock()
-		res, err := s.rename(path, p.Position, rp.NewName)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.rename(path, p.Position, rp.NewName)
+		})
 	case "textDocument/inlayHint":
 		var ip struct {
 			Range lspRange `json:"range"`
 		}
 		_ = json.Unmarshal(m.Params, &ip)
-		s.mu.Lock()
-		res, err := s.inlayHints(path, ip.Range)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.inlayHints(path, ip.Range)
+		})
 	case "textDocument/semanticTokens/full":
-		s.mu.Lock()
-		res, err := s.semanticTokens(path, 0, -1)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.semanticTokens(path, 0, -1)
+		})
 	case "textDocument/semanticTokens/range":
 		var rp struct {
 			Range lspRange `json:"range"`
 		}
 		_ = json.Unmarshal(m.Params, &rp)
-		s.mu.Lock()
-		res, err := s.semanticTokens(path, rp.Range.Start.Line, rp.Range.End.Line)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.semanticTokens(path, rp.Range.Start.Line, rp.Range.End.Line)
+		})
 	case "textDocument/prepareCallHierarchy":
-		s.mu.Lock()
-		res, err := s.prepareCallHierarchy(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.prepareCallHierarchy(path, p.Position)
+		})
 	case "textDocument/prepareTypeHierarchy":
-		s.mu.Lock()
-		res, err := s.prepareTypeHierarchy(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.prepareTypeHierarchy(path, p.Position)
+		})
 	case "typeHierarchy/supertypes", "typeHierarchy/subtypes":
 		var tp struct {
 			Item typeItem `json:"item"`
 		}
 		_ = json.Unmarshal(m.Params, &tp)
-		s.mu.Lock()
-		res, err := s.typeRelations(tp.Item, m.Method == "typeHierarchy/supertypes")
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.typeRelations(tp.Item, m.Method == "typeHierarchy/supertypes")
+		})
 	case "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls":
 		var cp struct {
 			Item callItem `json:"item"`
 		}
 		_ = json.Unmarshal(m.Params, &cp)
-		s.mu.Lock()
-		var res any
-		var err error
-		if m.Method == "callHierarchy/incomingCalls" {
-			res, err = s.incomingCalls(cp.Item)
-		} else {
-			res, err = s.outgoingCalls(cp.Item)
-		}
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			if m.Method == "callHierarchy/incomingCalls" {
+				return s.incomingCalls(cp.Item)
+			}
+			return s.outgoingCalls(cp.Item)
+		})
 	case "textDocument/foldingRange":
-		s.mu.Lock()
-		res, err := s.foldingRanges(path, s.lineFold.Load())
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.foldingRanges(path, s.lineFold.Load())
+		})
 	case "textDocument/selectionRange":
 		var sp struct {
 			Positions []lspPos `json:"positions"`
 		}
 		_ = json.Unmarshal(m.Params, &sp)
-		s.mu.Lock()
-		res, err := s.selectionRanges(path, sp.Positions)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.selectionRanges(path, sp.Positions)
+		})
 	case "textDocument/prepareRename":
-		s.mu.Lock()
-		res, err := s.prepareRename(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.prepareRename(path, p.Position)
+		})
 	case "textDocument/documentLink":
-		s.mu.Lock()
-		res, err := s.documentLinks(path)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.documentLinks(path)
+		})
 	case "textDocument/codeLens":
-		s.mu.Lock()
-		res, err := s.codeLenses(p.TextDocument.URI, path)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.codeLenses(p.TextDocument.URI, path)
+		})
 	case "workspace/executeCommand":
 		var ep struct {
 			Command   string            `json:"command"`
 			Arguments []json.RawMessage `json:"arguments"`
 		}
 		_ = json.Unmarshal(m.Params, &ep)
-		s.mu.Lock()
-		res, err := s.executeCommand(ep.Command, ep.Arguments)
-		s.mu.Unlock()
+		res, err := func() (any, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.executeCommand(ep.Command, ep.Arguments)
+		}()
 		s.reply(m, res, err)
 	case "textDocument/hover":
-		s.mu.Lock()
-		res, err := s.hover(path, p.Position)
-		s.mu.Unlock()
-		s.reply(m, res, err)
+		s.replyQuery(m, func() (any, error) {
+			return s.hover(path, p.Position)
+		})
 	default:
 		if m.isRequest() {
 			_ = s.out.write(message{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: -32601, Message: "method not supported: " + m.Method}})

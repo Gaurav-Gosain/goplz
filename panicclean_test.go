@@ -89,3 +89,62 @@ func TestListPanicRelocks(t *testing.T) {
 	}
 	r.mu.Unlock()
 }
+
+// TestQueryPanicKeepsSession: a failed read-only query must not take the
+// editor's session away. The next query must rebuild the check and answer.
+func TestQueryPanicKeepsSession(t *testing.T) {
+	env := testEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n",
+		"a.go":   "package m\n\nvar Value = 1\n",
+	})
+	file := filepath.Join(dir, "a.go")
+	var once atomic.Bool
+	hook := func(files int, start bool) {
+		if start && once.CompareAndSwap(false, true) {
+			panic("query check")
+		}
+	}
+	old := onCheck.Swap(&hook)
+	t.Cleanup(func() { onCheck.Store(old) })
+	shared := NewShared()
+	c := startServerWith(t, Config{Env: env, Shared: shared, Worker: noWorker, Indexer: noIndexer})
+	c.call("initialize", map[string]any{"rootUri": pathURI(dir), "capabilities": map[string]any{}})
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": pathURI(file)},
+		"position":     map[string]any{"line": 2, "character": 5},
+	}
+	err := c.callErr("textDocument/hover", params)
+	if !strings.Contains(err, "internal error") || !once.Load() {
+		t.Fatalf("query did not report its induced panic: %q", err)
+	}
+	select {
+	case <-c.gone:
+		t.Fatal("the failed read-only query ended the session")
+	case <-time.After(100 * time.Millisecond):
+	}
+	var discarded *realm
+	shared.mu.Lock()
+	for _, r := range shared.realms {
+		if !r.isStale() {
+			t.Error("the failed query left its shared realm current")
+		}
+		discarded = r
+	}
+	shared.mu.Unlock()
+	if discarded == nil {
+		t.Fatal("the failed query did not create a realm")
+	}
+	answer := c.call("textDocument/hover", params)
+	if !strings.Contains(string(answer), "Value") {
+		t.Fatalf("the next hover did not answer from rebuilt state: %s", answer)
+	}
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	for _, r := range shared.realms {
+		if r == discarded || r.isStale() {
+			t.Error("the next query reused the failed query's realm")
+		}
+	}
+}
